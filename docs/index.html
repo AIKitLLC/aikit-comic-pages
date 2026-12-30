@@ -44,6 +44,10 @@
           <option value="en">English only</option>
           <option value="art">Chỉ Tranh gốc (Clean Art)</option>
         </select>
+        <select id="story-style" aria-label="Kiểu trình bày">
+          <option value="picture_book">Sách tranh (Người kể chuyện)</option>
+          <option value="comic_dialogue">Truyện tranh (Chỉ đối thoại)</option>
+        </select>
         <select id="view-mode" aria-label="Chế độ xem">
           <option value="webtoon">Webtoon dọc</option>
           <option value="spread">Trang đôi 3×2</option>
@@ -91,6 +95,10 @@
           </div>
           <p id="hero-meta" class="small muted" style="margin:0;"></p>
           <div class="chapter-pills" id="chapter-pills"></div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;">
+            <button class="btn teal" id="btn-export-comic-html" type="button">Xuất Truyện tranh HTML (Chỉ thoại)</button>
+            <button class="btn" id="btn-export-picbook-html" type="button">Xuất Sách tranh HTML</button>
+          </div>
         </div>
       </div>
 
@@ -165,6 +173,10 @@
                 <option value="bi">Song ngữ</option>
                 <option value="vi">VI</option>
                 <option value="en">EN</option>
+              </select>
+              <select id="ed-preview-style" aria-label="Kiểu trình bày xem trước">
+                <option value="picture_book">Sách tranh (Người kể)</option>
+                <option value="comic_dialogue">Truyện tranh (Chỉ thoại)</option>
               </select>
               <button class="btn" id="btn-ed-use-3d">Dùng frame 3D làm nền</button>
             </div>

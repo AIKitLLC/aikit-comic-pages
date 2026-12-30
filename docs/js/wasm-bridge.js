@@ -205,7 +205,7 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi") {
+export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", styleMode = "picture_book") {
   const w = canvas.width || 960;
   const h = canvas.height || 720;
   canvas.width = w;
@@ -226,99 +226,126 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi") {
 
   if (langMode === "art") return;
 
+  const isDialogueOnly = styleMode === "comic_dialogue";
   const pad = Math.round(w * 0.022);
-  let nextTop = pad;
+  let nextTop = pad * 1.1;
 
-  // Dynamic caption banner (auto-height so speech bubble never collides!)
   const showVi = langMode === "bi" || langMode === "vi";
   const showEn = langMode === "bi" || langMode === "en";
-  const titleText =
-    langMode === "en"
-      ? scene.title_en || scene.title_vi || ""
-      : scene.title_vi || scene.title_en || "";
-  const capVi = showVi ? scene.narrator_vi || "" : "";
-  const capEn = showEn ? scene.narrator_en || "" : "";
-
-  const innerW = w - pad * 4;
-  ctx.font = `700 ${Math.round(w * 0.014)}px system-ui, sans-serif`;
-  const titleLines = titleText ? 1 : 0;
-  ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
-  const viLines = wrapText(ctx, capVi, innerW);
-  ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
-  const enLines = wrapText(ctx, capEn, innerW);
-
   const lineHTitle = Math.round(w * 0.021);
   const lineHVi = Math.round(w * 0.026);
   const lineHEn = Math.round(w * 0.02);
-  const capH =
-    pad * 0.75 +
-    titleLines * lineHTitle +
-    viLines.length * lineHVi +
-    enLines.length * lineHEn +
-    pad * 0.6;
 
-  if (titleLines || viLines.length || enLines.length) {
-    ctx.save();
-    roundRect(ctx, pad, pad, w - pad * 2, capH, 10);
-    ctx.fillStyle = "rgba(250, 244, 228, 0.94)";
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#1f1b16";
-    ctx.stroke();
+  // Dynamic caption banner (Picture Book / Narrator mode ONLY; skipped in Comic Dialogue-Only mode)
+  if (!isDialogueOnly) {
+    const titleText =
+      langMode === "en"
+        ? scene.title_en || scene.title_vi || ""
+        : scene.title_vi || scene.title_en || "";
+    const capVi = showVi ? scene.narrator_vi || "" : "";
+    const capEn = showEn ? scene.narrator_en || "" : "";
 
-    let cy = pad + pad * 0.85;
-    if (titleLines) {
-      ctx.font = `800 ${Math.round(w * 0.0135)}px system-ui, sans-serif`;
-      ctx.fillStyle = "#b45309";
-      ctx.fillText(`CẢNH ${scene.id ?? ""} · ${titleText}`.toUpperCase(), pad * 2, cy);
-      cy += lineHTitle;
-    }
-    if (viLines.length) {
-      ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
-      ctx.fillStyle = "#181410";
-      for (const ln of viLines) {
-        ctx.fillText(ln, pad * 2, cy);
-        cy += lineHVi;
+    const innerW = w - pad * 4;
+    ctx.font = `700 ${Math.round(w * 0.014)}px system-ui, sans-serif`;
+    const titleLines = titleText ? 1 : 0;
+    ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+    const viLines = wrapText(ctx, capVi, innerW);
+    ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+    const enLines = wrapText(ctx, capEn, innerW);
+
+    const capH =
+      pad * 0.75 +
+      titleLines * lineHTitle +
+      viLines.length * lineHVi +
+      enLines.length * lineHEn +
+      pad * 0.6;
+
+    if (titleLines || viLines.length || enLines.length) {
+      ctx.save();
+      roundRect(ctx, pad, pad, w - pad * 2, capH, 10);
+      ctx.fillStyle = "rgba(250, 244, 228, 0.94)";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#1f1b16";
+      ctx.stroke();
+
+      let cy = pad + pad * 0.85;
+      if (titleLines) {
+        ctx.font = `800 ${Math.round(w * 0.0135)}px system-ui, sans-serif`;
+        ctx.fillStyle = "#b45309";
+        ctx.fillText(`CẢNH ${scene.id ?? ""} · ${titleText}`.toUpperCase(), pad * 2, cy);
+        cy += lineHTitle;
       }
-    }
-    if (enLines.length) {
-      ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
-      ctx.fillStyle = "#4b4238";
-      for (const ln of enLines) {
-        ctx.fillText(ln, pad * 2, cy);
-        cy += lineHEn;
+      if (viLines.length) {
+        ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+        ctx.fillStyle = "#181410";
+        for (const ln of viLines) {
+          ctx.fillText(ln, pad * 2, cy);
+          cy += lineHVi;
+        }
       }
+      if (enLines.length) {
+        ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+        ctx.fillStyle = "#4b4238";
+        for (const ln of enLines) {
+          ctx.fillText(ln, pad * 2, cy);
+          cy += lineHEn;
+        }
+      }
+      ctx.restore();
+      nextTop = pad + capH + Math.round(h * 0.018);
     }
-    ctx.restore();
-    nextTop = pad + capH + Math.round(h * 0.018);
   }
 
-  // Dynamic speech bubble (placed strictly below nextTop — fixes Ch.3 Scene 6 overlap!)
-  const dlg = Array.isArray(scene.dialogue) && scene.dialogue.length > 0 ? scene.dialogue[0] : null;
-  if (dlg) {
+  // Dynamic speech balloons (renders ALL dialogue entries in Comic Dialogue-Only mode with comic tails!)
+  const allDlgs = Array.isArray(scene.dialogue) ? scene.dialogue.filter((d) => d && (d.line_vi || d.line_en)) : [];
+  const dlgsToDraw = isDialogueOnly ? allDlgs : allDlgs.slice(0, 1);
+  let curY = nextTop;
+
+  for (let di = 0; di < dlgsToDraw.length; di++) {
+    const dlg = dlgsToDraw[di];
     const spk =
       langMode === "en"
         ? dlg.speaker_en || dlg.speaker_vi || ""
         : dlg.speaker_vi || dlg.speaker_en || "";
     const dVi = showVi ? dlg.line_vi || "" : "";
     const dEn = showEn ? dlg.line_en || "" : "";
-    const maxBW = Math.round(w * 0.48);
+    const maxBW = Math.round(w * (isDialogueOnly ? 0.50 : 0.48));
     ctx.font = `700 ${Math.round(w * 0.018)}px system-ui, sans-serif`;
     const dvLines = wrapText(ctx, dVi, maxBW - pad * 1.4);
     ctx.font = `italic 500 ${Math.round(w * 0.013)}px system-ui, sans-serif`;
     const deLines = wrapText(ctx, dEn, maxBW - pad * 1.4);
 
     const bh = pad * 1.15 + (spk ? lineHTitle : 0) + dvLines.length * (w * 0.024) + deLines.length * (w * 0.018);
-    const bx = pad * 1.2;
-    const by = Math.min(nextTop, h - bh - pad);
+    const alignRight = isDialogueOnly && di % 2 === 1;
+    const bx = alignRight ? w - maxBW - pad * 1.2 : pad * 1.2;
+    const by = Math.min(curY, h - bh - pad);
 
     ctx.save();
-    roundRect(ctx, bx, by, maxBW, bh, 14);
+    roundRect(ctx, bx, by, maxBW, bh, isDialogueOnly ? 20 : 14);
     ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
     ctx.fill();
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = isDialogueOnly ? 3 : 2.6;
     ctx.strokeStyle = "#181410";
     ctx.stroke();
+
+    if (isDialogueOnly) {
+      const tx = alignRight ? bx + maxBW - 48 : bx + 38;
+      ctx.beginPath();
+      ctx.moveTo(tx, by + bh - 1);
+      ctx.lineTo(tx + (alignRight ? 18 : -10), by + bh + 16);
+      ctx.lineTo(tx + (alignRight ? -2 : 16), by + bh - 1);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(tx + (alignRight ? -1 : 1), by + bh - 1.5);
+      ctx.lineTo(tx + (alignRight ? -1 : 15), by + bh - 1.5);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.98)";
+      ctx.stroke();
+    }
 
     let ty = by + pad * 0.85;
     if (spk) {
@@ -340,6 +367,7 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi") {
       ty += w * 0.018;
     }
     ctx.restore();
+    curY = by + bh + Math.round(h * 0.028);
   }
 
   // SFX badge bottom-right

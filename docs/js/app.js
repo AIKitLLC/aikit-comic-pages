@@ -40,6 +40,7 @@ const state = {
   manifest: null,
   activeChapter: 1,
   langMode: "bi",
+  styleMode: "picture_book",
   viewMode: "webtoon",
   searchQuery: "",
   blobUrls: new Map(),
@@ -299,8 +300,8 @@ async function renderScenes() {
       card.appendChild(wrap);
 
       getEntryImage(sc.asset_entry)
-        .then((img) => drawLetteredPanel(cvs, img, sc, state.langMode))
-        .catch(() => drawLetteredPanel(cvs, null, sc, state.langMode));
+        .then((img) => drawLetteredPanel(cvs, img, sc, state.langMode, state.styleMode))
+        .catch(() => drawLetteredPanel(cvs, null, sc, state.langMode, state.styleMode));
     }
 
     const meta = document.createElement("div");
@@ -440,7 +441,45 @@ function readEditorScene() {
 function renderEditorPreview() {
   const scene = readEditorScene();
   const bg = state.editorUse3D ? $("ed-canvas-3d") : state.editorImageEl;
-  drawLetteredPanel($("ed-canvas-preview"), bg, scene, $("ed-preview-lang").value);
+  drawLetteredPanel($("ed-canvas-preview"), bg, scene, $("ed-preview-lang").value, $("ed-preview-style").value);
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+async function exportActiveChapterHtml(exportStyleMode) {
+  if (!state.manifest) return showToast("Chưa mở bộ truyện nào.", true);
+  const ch = (state.manifest.chapters || []).find((c) => c.number === state.activeChapter);
+  if (!ch) return;
+  const label = exportStyleMode === "comic_dialogue" ? "Truyện tranh (Chỉ đối thoại)" : "Sách tranh (Người kể chuyện)";
+  showToast(`Đang xuất ${label} Chương ${ch.number}…`);
+  const off = document.createElement("canvas");
+  off.width = 960;
+  off.height = 720;
+  const figs = [];
+  for (const sc of ch.scenes || []) {
+    let img = null;
+    try { img = await getEntryImage(sc.asset_entry); } catch {}
+    drawLetteredPanel(off, img, sc, state.langMode, exportStyleMode);
+    const dataUrl = off.toDataURL("image/jpeg", 0.88);
+    figs.push(`<figure class="panel"><img src="${dataUrl}" alt="${escapeHtml(sc.title_vi || `Cảnh ${sc.id}`)}"></figure>`);
+  }
+  const title = `${ch.title_vi || state.manifest.title_vi} — ${label}`;
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>*{box-sizing:border-box;margin:0;padding:0}body{background:#0f1115;color:#f3efe6;font-family:-apple-system,system-ui,sans-serif;padding:24px 14px}main{max-width:960px;margin:0 auto}h1{font-size:1.35rem;color:#f6ce6e;margin-bottom:4px}.sub{font-size:.86rem;color:#b8c2d1;margin-bottom:18px}.panel{margin-bottom:14px;border-radius:10px;overflow:hidden;border:2px solid #2b2f38;background:#000}.panel img{width:100%;height:auto;display:block}</style></head><body><main><h1>${escapeHtml(ch.title_vi || state.manifest.title_vi)}</h1><div class="sub">${escapeHtml(label)} · ${escapeHtml(state.langMode.toUpperCase())} · ${(ch.scenes || []).length} cảnh</div>${figs.join("\n")}</main></body></html>`;
+  const slug = `${state.manifest.id || "story"}-ch${ch.number}-${exportStyleMode === "comic_dialogue" ? "comic-dialogue" : "picture-book"}.html`;
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = slug;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast(`Đã tải xuống ${slug}`);
 }
 
 async function updateEditorScore() {
@@ -666,6 +705,12 @@ function bindEvents() {
     state.langMode = e.target.value;
     renderScenes();
   });
+  $("story-style").addEventListener("change", (e) => {
+    state.styleMode = e.target.value;
+    renderScenes();
+  });
+  $("btn-export-comic-html").addEventListener("click", () => exportActiveChapterHtml("comic_dialogue"));
+  $("btn-export-picbook-html").addEventListener("click", () => exportActiveChapterHtml("picture_book"));
   $("view-mode").addEventListener("change", (e) => {
     state.viewMode = e.target.value;
     renderScenes();
@@ -708,6 +753,7 @@ function bindEvents() {
   $("ed-fx").addEventListener("change", runEditor3DRender);
   $("ed-pipe").addEventListener("input", scheduleEditorRender);
   $("ed-preview-lang").addEventListener("change", renderEditorPreview);
+  $("ed-preview-style").addEventListener("change", renderEditorPreview);
   $("btn-ed-use-3d").addEventListener("click", () => {
     state.editorUse3D = true;
     renderEditorPreview();
