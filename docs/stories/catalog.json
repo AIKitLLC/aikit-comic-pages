@@ -1,7 +1,24 @@
 {
   "schema": "aikit.rulb.catalog/v1",
-  "updatedAt": "2026-12-30T10:35:00Z",
+  "updatedAt": "2026-12-30T11:12:26Z",
   "stories": [
+    {
+      "id": "tay-du-ky-ch1-11",
+      "title_vi": "Tây Du Ký — Chương 1–11 (Đại Náo Thiên Cung & Khởi Hành Tây Du)",
+      "title_en": "Journey to the West — Chapters 1–11 (Havoc in Heaven & The Journey West)",
+      "subtitle_vi": "Từ Tiên Thạch Hoa Quả Sơn đến Vòng Kim Cô & Thu Phục Bạch Long Mã",
+      "subtitle_en": "From the Immortal Stone to the Golden Fillet & White Dragon Horse",
+      "brand_hex": "#1D4ED8",
+      "chapters": 11,
+      "scenes": 68,
+      "avgScoreBps": 9509,
+      "grade": "S",
+      "file": "stories/tay-du-ky-ch1-11.rulb",
+      "sizeBytes": 22338288,
+      "entries": 227,
+      "sha256": "516374b421b5616430e85676b6d7355d57c05ff57688f76058176a2ce510f652",
+      "cover_entry": "assets/ch11/cover.jpg"
+    },
     {
       "id": "tay-du-ky-ch1-7",
       "title_vi": "Tây Du Ký — Chương 1–7 (Tiền Truyện Đại Náo Thiên Cung)",
