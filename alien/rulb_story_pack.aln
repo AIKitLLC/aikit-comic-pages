@@ -391,7 +391,7 @@
           (if (not (at built 0))
             (progn (print (cat "{\"ok\":false,\"error\":\"" (json-esc (at built 1)) "\"}")) 1)
             (let* ((bbytes (at built 2))
-                   (_w (sh/write-atomic out-path bbytes "0644"))
+                   (_w (sh/write-atomic out-path bbytes 420))
                    (hex (to-hex (sha256 bbytes))))
               (print (cat "{\"ok\":true,\"format\":\"RULB1\",\"entries\":" (str (at built 3))
                           ",\"bytes\":" (str (len bbytes))
