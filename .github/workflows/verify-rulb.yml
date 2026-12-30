@@ -10,22 +10,115 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Test & build rulb-story-pack
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install & SHA-256 verify official Alien v0.1.1 Linux x86_64 compiler & wasm-ld
+        shell: bash
         run: |
-          cargo test --manifest-path tools/rulb-story-pack/Cargo.toml
-          cargo build --manifest-path tools/rulb-story-pack/Cargo.toml --release
+          set -euo pipefail
+          if ! command -v wasm-ld >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+          TMP_DIR="$(mktemp -d)"
+          curl -fsSL -o "$TMP_DIR/alien-linux-x86_64.tar.gz" \
+            "https://github.com/alienlang/alien/releases/download/v0.1.1/alien-linux-x86_64.tar.gz"
+          curl -fsSL -o "$TMP_DIR/SHA256SUMS.txt" \
+            "https://github.com/alienlang/alien/releases/download/v0.1.1/SHA256SUMS.txt"
+          (cd "$TMP_DIR" && grep "alien-linux-x86_64.tar.gz" SHA256SUMS.txt | sha256sum -c -)
+          tar -xzf "$TMP_DIR/alien-linux-x86_64.tar.gz" -C "$TMP_DIR"
+          rm -rf "$HOME/.alien"
+          mv "$TMP_DIR/alien" "$HOME/.alien"
+          echo "$HOME/.alien/bin" >> "$GITHUB_PATH"
+          "$HOME/.alien/bin/alien" --version
+
+      - name: Build & test Pure-Alien rulb_story_pack.aln
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          "$HOME/.alien/bin/alien" -O2 --strict-types --lib-dir "$HOME/.alien/lib" \
+            --file alien/rulb_story_pack.aln --bin build/rulb-story-pack
+          ./build/rulb-story-pack test
+
       - name: Verify every .rulb story bundle
+        shell: bash
         run: |
+          set -euo pipefail
           for f in docs/stories/*.rulb; do
             echo "Verifying $f..."
-            tools/rulb-story-pack/target/release/rulb-story-pack verify "$f"
+            ./build/rulb-story-pack verify "$f"
           done
-      - name: Validate catalog.json & zero local path leaks
+
+      - name: Build & ABI-check Pure-Alien 0-import comic_render.wasm
+        shell: bash
         run: |
-          python3 -c 'import json; d=json.load(open("docs/stories/catalog.json")); assert d["schema"]=="aikit.rulb.catalog/v1"; assert len(d["stories"])>=1; print("CATALOG_OK", len(d["stories"]))'
-          if grep -rnE --exclude-dir=target --exclude-dir=.git --exclude='*.rulb' '(/Users/[a-zA-Z0-9._-]+/|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})' docs/ tools/ crates/ scripts/ 2>/dev/null; then
+          set -euo pipefail
+          "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O1 --lib \
+            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 16 \
+            --lib-dir "$HOME/.alien/lib" \
+            --file alien/comic_render_wasm.aln --out-obj /tmp/ci_comic_render.wasm
+          node -e '
+            const fs = require("fs");
+            const bytes = fs.readFileSync("/tmp/ci_comic_render.wasm");
+            const mod = new WebAssembly.Module(bytes);
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) throw new Error("Expected 0 imports, got " + imports.length);
+            WebAssembly.instantiate(bytes, {}).then(({ instance }) => {
+              const ex = instance.exports;
+              if (ex.comic_wasm_abi_version() !== 2) throw new Error("ABI mismatch");
+              const allocFn = ex.alien_wasm_alloc || ex.alloc;
+              const freeFn = ex.alien_wasm_free || ex.dealloc;
+              if (!allocFn || !freeFn) throw new Error("Missing alloc/free");
+              const dsl = "world(top=\"#0a1628\", horizon=\"#1e3a5f\")\ncamera(0,-6,2, 0,0,1, fov=45)\nsphere(0.8) | move(0,0,1) | color=#ffaa22\nbox(2,2,0.2) | move(0,0,0) | color=#336699";
+              const dslBytes = new TextEncoder().encode(dsl);
+              const w = 64, h = 48, len = w * h * 4;
+              const pDsl = allocFn(dslBytes.length);
+              const pOut = allocFn(len);
+              new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+              const prims = ex.render_pipe_3d_rgba(pDsl, dslBytes.length, w, h, 0.2, 0.1, 1.0, pOut);
+              if (prims < 2) throw new Error("Expected >=2 prims, got " + prims);
+              const fxRet = ex.apply_comic_fx_rgba(pOut, w, h, 1);
+              if (fxRet !== len) throw new Error("FX failed: " + fxRet);
+              const sOk = ex.score_36_quick_bps(120, 120, 6, 1, 1, 1, 1, 0);
+              const sLeak = ex.score_36_quick_bps(120, 120, 6, 1, 1, 1, 1, 1);
+              if (sOk < 9000 || sLeak !== 0) throw new Error("Scorer failed");
+              freeFn(pDsl, dslBytes.length);
+              freeFn(pOut, len);
+              console.log("WASM_CI_OK bytes=" + bytes.length + " prims=" + prims + " score=" + sOk);
+            }).catch(e => { console.error(e); process.exit(1); });
+          '
+
+      - name: Compile-check Pure-Alien pack_tay_du_ky.aln
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$HOME/.alien/bin/alien" -O2 --lib-dir "$HOME/.alien/lib" \
+            --file scripts/pack_tay_du_ky.aln --bin /tmp/ci-pack-tay-du-ky
+
+      - name: Validate catalog.json, zero Python/Rust, and zero local path leaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const d = JSON.parse(fs.readFileSync("docs/stories/catalog.json", "utf8"));
+            if (d.schema !== "aikit.rulb.catalog/v1") throw new Error("Bad schema");
+            if (!Array.isArray(d.stories) || d.stories.length < 1) throw new Error("No stories");
+            console.log("CATALOG_OK", d.stories.length);
+          '
+          BAD_FILES="$(find . -maxdepth 4 -not -path './.git/*' \( -name '*.py' -o -name '*.rs' \))"
+          if [ -n "$BAD_FILES" ]; then
+            echo "ERROR: Non-Alien Python/Rust source files remain:"
+            echo "$BAD_FILES"
+            exit 1
+          fi
+          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude='*.rulb' '(/Users/[a-zA-Z0-9._-]+/|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})' docs/ alien/ scripts/ 2>/dev/null; then
             echo "ERROR: Leak pattern detected!"
             exit 1
           fi
-          echo "ZERO_LEAKS_OK"
+          echo "PURE_ALIEN_AND_ZERO_LEAKS_OK"

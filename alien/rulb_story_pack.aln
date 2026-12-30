@@ -1,0 +1,413 @@
+;;; alien/rulb_story_pack.aln -- Pure-Alien RULB1 single-file story packer & tamper-evident verifier
+;;; Wire-compatible with AIKitLLC/rul-sqlite `rulite_store::bundle::BundleView` (RULB1):
+;;;   [sorted payloads...]
+;;;   [index_bytes: count(u32 LE) || (name_len(u32 LE) || name_utf8 || kind(u8) || offset(u64 LE) || len(u64 LE) || sha256(32B))*]
+;;;   [trailer 48B: index_sha256(32B) || index_len(u64 LE) || magic("RULB1\0\0\0", 8B)]
+
+(import sh :as sh)
+
+(def- BUNDLE-TRAILER-LEN () -> i64 48)
+(def- KIND-MANIFEST () -> i64 1)
+(def- KIND-COLUMN-DATA () -> i64 2)
+(def- KIND-DICTIONARY () -> i64 3)
+(def- KIND-VECTOR-DATA () -> i64 4)
+(def- KIND-OTHER () -> i64 255)
+
+(def- hex-digit ((n i64)) -> i64
+  (if (fx< n 10) (fx+ 48 n) (fx+ 87 n)))
+
+(def- to-hex-loop ((s str) (i i64) (n i64) (sb !strbuf)) -> !strbuf
+  (if (fx>= i n)
+    sb
+    (let ((b (fxand (byte s i) 255)))
+      (to-hex-loop s (fx+ i 1) n
+        (strbuf-push-byte!
+          (strbuf-push-byte! sb (hex-digit (fxshr b 4)))
+          (hex-digit (fxand b 15)))))))
+
+(def- to-hex ((s str)) -> str
+  (strbuf-to-str (to-hex-loop s 0 (len s) (strbuf-new (fx* (len s) 2)))))
+
+(def- bundle-magic () -> str
+  (strbuf-to-str
+    (strbuf-push-byte!
+      (strbuf-push-byte!
+        (strbuf-push-byte!
+          (strbuf-push-str! (strbuf-new 8) "RULB1")
+          0)
+        0)
+      0)))
+
+(def- read-u32-le ((s str) (off i64)) -> i64
+  (fxand (bytes-u32-at s off) 4294967295))
+
+(def- read-u64-le ((s str) (off i64)) -> i64
+  (let ((lo (read-u32-le s off))
+        (hi (read-u32-le s (fx+ off 4))))
+    (fxor lo (fxshl hi 32))))
+
+(def- ends-with-p ((s str) (suf str)) -> bool
+  (let ((ns (len s)) (nf (len suf)))
+    (if (fx< ns nf)
+      nil
+      (equal (sub s (fx- ns nf) ns) suf))))
+
+(def- contains-at-p ((s str) (pat str) (i i64) (np i64)) -> bool
+  (let ((end (fx+ i np)))
+    (if (fx> end (len s))
+      nil
+      (equal (sub s i end) pat))))
+
+(def- find-sub-loop ((s str) (pat str) (i i64) (lim i64) (np i64)) -> i64
+  (cond
+    ((fx> i lim) -1)
+    ((contains-at-p s pat i np) i)
+    (t (find-sub-loop s pat (fx+ i 1) lim np))))
+
+(def- contains-p ((s str) (pat str)) -> bool
+  (let ((ns (len s)) (np (len pat)))
+    (if (fx= np 0)
+      t
+      (if (fx< ns np)
+        nil
+        (fx>= (find-sub-loop s pat 0 (fx- ns np) np) 0)))))
+
+(def- str-cmp-loop ((a str) (b str) (i i64) (n i64)) -> i64
+  (cond
+    ((fx>= i n) (fx- (len a) (len b)))
+    ((fx< (byte a i) (byte b i)) -1)
+    ((fx> (byte a i) (byte b i)) 1)
+    (t (str-cmp-loop a b (fx+ i 1) n))))
+
+(def- str-cmp ((a str) (b str)) -> i64
+  (let ((na (len a)) (nb (len b)))
+    (str-cmp-loop a b 0 (if (fx< na nb) na nb))))
+
+(def- kind-from-name ((name str)) -> i64
+  (cond
+    ((or (equal name "MANIFEST")
+         (ends-with-p name "/MANIFEST")
+         (equal name "manifest.json"))
+     (KIND-MANIFEST))
+    ((or (ends-with-p name ".ccol") (ends-with-p name ".col"))
+     (KIND-COLUMN-DATA))
+    ((ends-with-p name ".dict") (KIND-DICTIONARY))
+    ((ends-with-p name ".vec") (KIND-VECTOR-DATA))
+    (t (KIND-OTHER))))
+
+(def- is-text-entry-p ((name str) (kind i64)) -> bool
+  (or (fx= kind (KIND-MANIFEST))
+      (ends-with-p name ".json")
+      (ends-with-p name ".md")
+      (ends-with-p name ".txt")
+      (ends-with-p name ".pipe")
+      (ends-with-p name ".js")
+      (ends-with-p name ".html")
+      (ends-with-p name ".svg")
+      (ends-with-p name ".aln")))
+
+(def- check-leaks-list ((name str) (text str) (pats (list str))) -> str
+  (if (null pats)
+    ""
+    (let ((p (car pats)))
+      (if (contains-p text p)
+        (cat "leak pattern \"" p "\" detected in entry \"" name "\"")
+        (check-leaks-list name text (cdr pats))))))
+
+(def- check-leaks ((name str) (data str)) -> str
+  (check-leaks-list name data (list "/Users/" "ghp_" "github_pat_" "sk-" "AIza" "Bearer ")))
+
+;; Merge sort for list of (tuple name kind data)
+(def- merge-entries ((a (list (tuple str i64 str))) (b (list (tuple str i64 str)))) -> (list (tuple str i64 str))
+  (cond
+    ((null a) b)
+    ((null b) a)
+    ((fx<= (str-cmp (at (car a) 0) (at (car b) 0)) 0)
+     (cons (car a) (merge-entries (cdr a) b)))
+    (t
+     (cons (car b) (merge-entries a (cdr b))))))
+
+(def- split-list ((xs (list (tuple str i64 str))) (a (list (tuple str i64 str))) (b (list (tuple str i64 str))) (flip i64)) -> (tuple (list (tuple str i64 str)) (list (tuple str i64 str)))
+  (if (null xs)
+    (vec a b)
+    (if (fx= flip 0)
+      (split-list (cdr xs) (cons (car xs) a) b 1)
+      (split-list (cdr xs) a (cons (car xs) b) 0))))
+
+(def- sort-entries ((xs (list (tuple str i64 str)))) -> (list (tuple str i64 str))
+  (if (or (null xs) (null (cdr xs)))
+    xs
+    (let ((sp (split-list xs nil nil 0)))
+      (merge-entries (sort-entries (at sp 0)) (sort-entries (at sp 1))))))
+
+(def- json-escape-loop ((s str) (i i64) (n i64) (sb !strbuf)) -> !strbuf
+  (if (fx>= i n)
+    sb
+    (let ((b (fxand (byte s i) 255)))
+      (cond
+        ((fx= b 34) (json-escape-loop s (fx+ i 1) n (strbuf-push-str! sb "\\\"")))
+        ((fx= b 92) (json-escape-loop s (fx+ i 1) n (strbuf-push-str! sb "\\\\")))
+        ((fx= b 10) (json-escape-loop s (fx+ i 1) n (strbuf-push-str! sb "\\n")))
+        ((fx= b 13) (json-escape-loop s (fx+ i 1) n (strbuf-push-str! sb "\\r")))
+        ((fx= b 9)  (json-escape-loop s (fx+ i 1) n (strbuf-push-str! sb "\\t")))
+        (t (json-escape-loop s (fx+ i 1) n (strbuf-push-byte! sb b)))))))
+
+(def- json-esc ((s str)) -> str
+  (strbuf-to-str (json-escape-loop s 0 (len s) (strbuf-new (fx+ (len s) 8)))))
+
+(def- validate-entries ((entries (list (tuple str i64 str))) (prev str)) -> str
+  (if (null entries)
+    ""
+    (let* ((e (car entries))
+           (name (at e 0))
+           (kind (at e 1))
+           (data (at e 2)))
+      (cond
+        ((and (fx> (len prev) 0) (equal prev name))
+         (cat "duplicate entry: " name))
+        ((let ((lk (if (is-text-entry-p name kind) (check-leaks name data) "")))
+           (fx> (len lk) 0))
+         (check-leaks name data))
+        (t (validate-entries (cdr entries) name))))))
+
+;; Build index + full RULB1 bytes from already-validated sorted list of (name, kind, data)
+(def- build-index-loop ((entries (list (tuple str i64 str))) (off i64) (idx-sb !strbuf)) -> !strbuf
+  (if (null entries)
+    idx-sb
+    (let* ((e (car entries))
+           (name (at e 0))
+           (kind (at e 1))
+           (data (at e 2))
+           (dlen (len data))
+           (dg (sha256 data)))
+      (build-index-loop (cdr entries) (fx+ off dlen)
+        (strbuf-push-str!
+          (strbuf-push-u64!
+            (strbuf-push-u64!
+              (strbuf-push-byte!
+                (strbuf-push-str!
+                  (strbuf-push-u32! idx-sb (len name))
+                  name)
+                kind)
+              off)
+            dlen)
+          dg)))))
+
+(def- build-index-bytes ((sorted (list (tuple str i64 str))) (count i64)) -> str
+  (strbuf-to-str (build-index-loop sorted 0 (strbuf-push-u32! (strbuf-new (fx+ 4 (fx* count 72))) count))))
+
+(def- build-payload-loop ((entries (list (tuple str i64 str))) (pay-sb !strbuf)) -> !strbuf
+  (if (null entries)
+    pay-sb
+    (let* ((e (car entries))
+           (data (at e 2)))
+      (build-payload-loop (cdr entries) (strbuf-push-str! pay-sb data)))))
+
+(def- build-bundle ((raw-entries (list (tuple str i64 str)))) -> (tuple bool str str i64)
+  (let* ((sorted (sort-entries raw-entries))
+         (err (validate-entries sorted "")))
+    (if (fx> (len err) 0)
+      (vec nil err "" 0)
+      (let* ((count (len sorted))
+             (idx-bytes (build-index-bytes sorted count))
+             (pay-bytes (strbuf-to-str (build-payload-loop sorted (strbuf-new 64))))
+             (idx-sha (sha256 idx-bytes))
+             (out-bytes (strbuf-to-str
+                          (strbuf-push-str!
+                            (strbuf-push-u64!
+                              (strbuf-push-str!
+                                (strbuf-push-str!
+                                  (strbuf-push-str!
+                                    (strbuf-new (fx+ (fx+ (len pay-bytes) (len idx-bytes)) (BUNDLE-TRAILER-LEN)))
+                                    pay-bytes)
+                                  idx-bytes)
+                                idx-sha)
+                              (len idx-bytes))
+                            (bundle-magic)))))
+        (vec t "" out-bytes count)))))
+
+;; Verify full RULB1 bytes -> (tuple ok err-msg count total-bytes leaks)
+(def- verify-entries-loop ((bundle str) (idx str) (idx-len i64) (payload-len i64) (rem i64) (pos i64) (leaks i64)) -> (tuple bool str i64)
+  (if (fx<= rem 0)
+    (if (fx= pos idx-len)
+      (vec t "" leaks)
+      (vec nil "corrupt index: trailing bytes" leaks))
+    (if (fx< (fx- idx-len pos) 4)
+      (vec nil "corrupt index: truncated name_len" leaks)
+      (let* ((name-len (read-u32-le idx pos))
+             (p1 (fx+ pos 4))
+             (need (fx+ name-len 49)))
+        (if (fx< (fx- idx-len p1) need)
+          (vec nil "corrupt index: truncated entry" leaks)
+          (let* ((name (sub idx p1 (fx+ p1 name-len)))
+                 (p2 (fx+ p1 name-len))
+                 (kind (fxand (byte idx p2) 255))
+                 (off (read-u64-le idx (fx+ p2 1)))
+                 (elen (read-u64-le idx (fx+ p2 9)))
+                 (esum (sub idx (fx+ p2 17) (fx+ p2 49)))
+                 (pnext (fx+ p2 49)))
+            (if (or (fx< off 0) (fx< elen 0) (fx> (fx+ off elen) payload-len))
+              (vec nil (cat "entry out of bounds: " name) leaks)
+              (let* ((data (sub bundle off (fx+ off elen)))
+                     (actual (sha256 data)))
+                (if (not (equal actual esum))
+                  (vec nil (cat "sha256 mismatch on entry: " name) leaks)
+                  (let ((lk (if (is-text-entry-p name kind) (check-leaks name data) "")))
+                    (if (fx> (len lk) 0)
+                      (vec nil lk (fx+ leaks 1))
+                      (verify-entries-loop bundle idx idx-len payload-len (fx- rem 1) pnext leaks))))))))))))
+
+(def- verify-bundle ((bundle str)) -> (tuple bool str i64 i64 i64)
+  (let ((blen (len bundle)))
+    (if (fx< blen (BUNDLE-TRAILER-LEN))
+      (vec nil "bundle too small (<48 bytes)" 0 blen 0)
+      (let* ((tr-off (fx- blen (BUNDLE-TRAILER-LEN)))
+             (magic (sub bundle (fx+ tr-off 40) blen)))
+        (if (not (equal magic (bundle-magic)))
+          (vec nil "invalid RULB1 magic" 0 blen 0)
+          (let* ((expected-sha (sub bundle tr-off (fx+ tr-off 32)))
+                 (idx-len (read-u64-le bundle (fx+ tr-off 32))))
+            (if (or (fx< idx-len 4) (fx> idx-len tr-off))
+              (vec nil "invalid index_len" 0 blen 0)
+              (let* ((idx-off (fx- tr-off idx-len))
+                     (idx-bytes (sub bundle idx-off tr-off))
+                     (actual-sha (sha256 idx-bytes)))
+                (if (not (equal actual-sha expected-sha))
+                  (vec nil "index_sha256 mismatch" 0 blen 0)
+                  (let* ((count (read-u32-le idx-bytes 0))
+                         (vr (verify-entries-loop bundle idx-bytes idx-len idx-off count 4 0)))
+                    (vec (at vr 0) (at vr 1) count blen (at vr 2))))))))))))
+
+;; Split newline-separated output from `find`
+(def- find-nl ((s str) (i i64) (n i64)) -> i64
+  (cond
+    ((fx>= i n) -1)
+    ((fx= (byte s i) 10) i)
+    (t (find-nl s (fx+ i 1) n))))
+
+(def- split-lines-loop ((s str) (i i64) (n i64) (acc (list str))) -> (list str)
+  (if (fx>= i n)
+    acc
+    (let ((nl (find-nl s i n)))
+      (if (fx< nl 0)
+        (let ((tok (sub s i n)))
+          (if (fx> (len tok) 0) (cons tok acc) acc))
+        (let ((tok (sub s i nl)))
+          (split-lines-loop s (fx+ nl 1) n (if (fx> (len tok) 0) (cons tok acc) acc)))))))
+
+(def- strip-prefix ((s str) (prefix str)) -> str
+  (let ((np (len prefix)))
+    (if (and (fx>= (len s) np) (equal (sub s 0 np) prefix))
+      (let ((rest (sub s np (len s))))
+        (if (and (fx> (len rest) 0) (fx= (byte rest 0) 47))
+          (sub rest 1 (len rest))
+          rest))
+      s)))
+
+(def- load-files-loop ((paths (list str)) (root str) (has-manifest bool) (acc (list (tuple str i64 str)))) -> (list (tuple str i64 str)) !fs-ro
+  (if (null paths)
+    acc
+    (let* ((full (car paths))
+           (rel (strip-prefix full root)))
+      (cond
+        ((or (fx= (len rel) 0) (contains-p rel "/.DS_Store") (equal rel ".DS_Store"))
+         (load-files-loop (cdr paths) root has-manifest acc))
+        ((and has-manifest (equal rel "manifest.json"))
+         (load-files-loop (cdr paths) root has-manifest acc))
+        (t
+         (let ((data (read-file full)))
+           (load-files-loop (cdr paths) root has-manifest
+             (cons (vec rel (kind-from-name rel) data) acc))))))))
+
+(def- nth-str ((xs (list str)) (i i64) (fb str)) -> str
+  (cond
+    ((null xs) fb)
+    ((fx= i 0) (car xs))
+    (t (nth-str (cdr xs) (fx- i 1) fb))))
+
+(def- find-flag ((args (list str)) (flag str)) -> str
+  (cond
+    ((or (null args) (null (cdr args))) "")
+    ((equal (car args) flag) (car (cdr args)))
+    (t (find-flag (cdr args) flag))))
+
+(def- flip-byte-at ((s str) (pos i64)) -> str
+  (let* ((b (fxxor (fxand (byte s pos) 255) 1))
+         (sb (strbuf-new (len s))))
+    (strbuf-to-str
+      (strbuf-push-str!
+        (strbuf-push-byte!
+          (strbuf-push-str! sb (sub s 0 pos))
+          b)
+        (sub s (fx+ pos 1) (len s))))))
+
+(def- cmd-test () -> i64 !io
+  (let* ((entries (list (vec "manifest.json" (KIND-MANIFEST) "{\"ok\":true}")
+                        (vec "tables/a.col" (KIND-COLUMN-DATA) "12345678")))
+         (built (build-bundle entries)))
+    (if (not (at built 0))
+      (progn (print (cat "FAIL build: " (at built 1))) 1)
+      (let* ((bbytes (at built 2))
+             (vr (verify-bundle bbytes)))
+        (if (or (not (at vr 0)) (not (fx= (at vr 2) 2)))
+          (progn (print (cat "FAIL verify: " (at vr 1))) 1)
+          (let* ((tampered (flip-byte-at bbytes 0))
+                 (vt (verify-bundle tampered))
+                 (leak-e (list (vec "manifest.json" (KIND-MANIFEST) "/Users/secret")))
+                 (vl (build-bundle leak-e)))
+            (if (at vt 0)
+              (progn (print "FAIL: tamper was not rejected") 1)
+              (if (at vl 0)
+                (progn (print "FAIL: leak was not rejected") 1)
+                (progn
+                  (print "RULB_ALIEN_TEST_PASS (roundtrip=ok, tamper=rejected, leak=rejected)")
+                  0)))))))))
+
+(def- cmd-verify ((path str)) -> i64 (!io !fs-ro)
+  (let* ((data (read-file path))
+         (vr (verify-bundle data)))
+    (if (not (at vr 0))
+      (progn
+        (print (cat "{\"ok\":false,\"error\":\"" (json-esc (at vr 1)) "\"}"))
+        1)
+      (let ((hex (to-hex (sha256 data))))
+        (print (cat "{\"ok\":true,\"format\":\"RULB1\",\"entries\":" (str (at vr 2))
+                    ",\"bytes\":" (str (at vr 3))
+                    ",\"leaks\":" (str (at vr 4))
+                    ",\"sha256\":\"" hex "\"}"))
+        0))))
+
+(def- cmd-pack ((manifest-path str) (assets-dir str) (out-path str)) -> i64 (!io !fs-ro !fs !exec !try)
+  (if (or (fx= (len manifest-path) 0) (fx= (len assets-dir) 0) (fx= (len out-path) 0))
+    (progn (print "Usage: rulb-story-pack pack --manifest <path> --assets-dir <dir> --out <out.rulb>") 2)
+    (let* ((fr (sh/exec-cmd (list "find" assets-dir "-type" "f") nil))
+           (rc (at fr 0)))
+      (if (not (fx= rc 0))
+        (progn (print (cat "{\"ok\":false,\"error\":\"find failed\"}")) 1)
+        (let* ((paths (split-lines-loop (at fr 1) 0 (len (at fr 1)) nil))
+               (mbytes (read-file manifest-path))
+               (files (load-files-loop paths assets-dir t (list (vec "manifest.json" (KIND-MANIFEST) mbytes))))
+               (built (build-bundle files)))
+          (if (not (at built 0))
+            (progn (print (cat "{\"ok\":false,\"error\":\"" (json-esc (at built 1)) "\"}")) 1)
+            (let* ((bbytes (at built 2))
+                   (_w (sh/write-atomic out-path bbytes "0644"))
+                   (hex (to-hex (sha256 bbytes))))
+              (print (cat "{\"ok\":true,\"format\":\"RULB1\",\"entries\":" (str (at built 3))
+                          ",\"bytes\":" (str (len bbytes))
+                          ",\"sha256\":\"" hex "\"}"))
+              0)))))))
+
+(def xa-cli-main () -> i64 (!io !fs-ro !fs !exec !try)
+  (let* ((args (cdr (sys-argv)))
+         (cmd (nth-str args 0 "")))
+    (cond
+      ((equal cmd "test") (cmd-test))
+      ((equal cmd "verify") (cmd-verify (nth-str args 1 "")))
+      ((equal cmd "pack")
+       (cmd-pack (find-flag args "--manifest")
+                 (find-flag args "--assets-dir")
+                 (find-flag args "--out")))
+      (t
+       (print "Usage: rulb-story-pack <test | verify <file.rulb> | pack --manifest <m> --assets-dir <d> --out <o>>")
+       2))))

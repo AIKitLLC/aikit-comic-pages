@@ -126,8 +126,10 @@ export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 
   const h = canvas.height;
   const rgbaLen = w * h * 4;
   const dslBytes = new TextEncoder().encode(pipeCode || "");
-  const dslPtr = dslBytes.length > 0 ? ex.alloc(dslBytes.length) : 0;
-  const outPtr = ex.alloc(rgbaLen);
+  const allocFn = ex.alien_wasm_alloc || ex.alloc;
+  const freeFn = ex.alien_wasm_free || ex.dealloc;
+  const dslPtr = dslBytes.length > 0 ? allocFn(dslBytes.length) : 0;
+  const outPtr = allocFn(rgbaLen);
 
   const t0 = performance.now();
   try {
@@ -143,8 +145,8 @@ export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 
     canvas.getContext("2d").putImageData(imgData, 0, 0);
     return { primCount, elapsedMs: Number((performance.now() - t0).toFixed(1)) };
   } finally {
-    if (dslPtr) ex.dealloc(dslPtr, dslBytes.length);
-    ex.dealloc(outPtr, rgbaLen);
+    if (dslPtr) freeFn(dslPtr, dslBytes.length);
+    freeFn(outPtr, rgbaLen);
   }
 }
 
