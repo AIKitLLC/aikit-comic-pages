@@ -1,0 +1,23 @@
+{
+  "schema": "aikit.rulb.catalog/v1",
+  "updatedAt": "2026-12-30T09:50:00Z",
+  "stories": [
+    {
+      "id": "tay-du-ky-ch1-3",
+      "title_vi": "Tây Du Ký — Chương 1–3",
+      "title_en": "Journey to the West — Chapters 1–3",
+      "subtitle_vi": "Linh Căn Dục Dựng · Bái Sư Phương Thốn Sơn · Như Ý Kim Cô Bổng",
+      "subtitle_en": "Birth of the Stone Monkey · Patriarch Subhuti · Seizing the Ruyi Jingu Bang",
+      "brand_hex": "#B45309",
+      "chapters": 3,
+      "scenes": 20,
+      "avgScoreBps": 9537,
+      "grade": "S",
+      "file": "stories/tay-du-ky-ch1-3.rulb",
+      "sizeBytes": 9255057,
+      "entries": 75,
+      "sha256": "157624635787fb78a76784cb7647933fcd23aeb634e5c297ed76ccd6e98b2aab",
+      "cover_entry": "assets/ch03/cover.jpg"
+    }
+  ]
+}

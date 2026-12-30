@@ -1,0 +1,15 @@
+[package]
+name = "rulb-story-pack"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency RULB1 single-file comic story packer & tamper-evident verifier"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "rulb-story-pack"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = "symbols"

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>AIKit Comic Pages — RULB1 Reader, WASM Editor &amp; Studio Sync</title>
+  <meta name="description" content="Public RULB1 single-file comic reader (HTTP Range + rul-sqlite WASM), interactive 3D .pipe WASM editor, and Private AIKit Studio sync.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">AK</div>
+        <div>
+          <h1>AIKit Comic Pages · RULB1</h1>
+          <p class="subtitle">Single-file `.rulb` · `rul-sqlite` WASM · `comic_render.wasm` · Studio Sync</p>
+        </div>
+      </div>
+      <div class="header-pills">
+        <span class="pill" id="pill-rulb"><span class="dot" id="dot-rulb"></span><span id="txt-rulb">RULB1: Chưa tải</span></span>
+        <span class="pill" id="pill-wasm"><span class="dot" id="dot-wasm"></span><span id="txt-wasm">WASM: Đang chờ</span></span>
+        <span class="pill" id="pill-studio"><span class="dot" id="dot-studio"></span><span id="txt-studio">Studio: Đang kiểm tra…</span></span>
+      </div>
+    </div>
+    <nav class="nav-tabs" role="tablist" aria-label="AIKit Comic Pages">
+      <button class="tab-btn" role="tab" id="tab-reader" aria-selected="true" data-tab="reader">Đọc Truyện / Reader</button>
+      <button class="tab-btn" role="tab" id="tab-editor" aria-selected="false" data-tab="editor">Sáng Tạo WASM / Editor</button>
+      <button class="tab-btn" role="tab" id="tab-sync" aria-selected="false" data-tab="sync">Đồng Bộ Studio / Sync</button>
+      <button class="tab-btn" role="tab" id="tab-inspect" aria-selected="false" data-tab="inspect">Chuẩn .rulb / Inspector</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ================= TAB 1: PUBLIC READER ================= -->
+    <section id="view-reader" role="tabpanel" aria-labelledby="tab-reader">
+      <div class="toolbar">
+        <select id="story-select" aria-label="Chọn bộ truyện"></select>
+        <input type="search" id="search-input" placeholder="Tìm thoại / cảnh (VI &amp; EN)…" aria-label="Tìm thoại hoặc cảnh">
+        <select id="lang-mode" aria-label="Chế độ ngôn ngữ">
+          <option value="bi">Song ngữ (VI + EN)</option>
+          <option value="vi">Chỉ Tiếng Việt</option>
+          <option value="en">English only</option>
+          <option value="art">Chỉ Tranh gốc (Clean Art)</option>
+        </select>
+        <select id="view-mode" aria-label="Chế độ xem">
+          <option value="webtoon">Webtoon dọc</option>
+          <option value="spread">Trang đôi 3×2</option>
+          <option value="compare">Đối chiếu 3D ↔ 2D</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn" id="btn-open-local">Mở file .rulb…</button>
+        <input type="file" id="file-rulb-input" accept=".rulb" hidden>
+      </div>
+
+      <div id="dropzone" class="dropzone" style="margin-bottom:16px;">
+        Kéo &amp; thả file <strong>.rulb</strong> (chuẩn <code>RULB1</code>) vào đây để mở &amp; kiểm chứng SHA-256 trực tiếp trên trình duyệt — hoặc chọn từ danh mục công khai ở trên.
+      </div>
+
+      <div id="analytics-bar" class="analytics-bar">
+        <div class="metric-box">
+          <div class="metric-label">RULB1 Range Fetch</div>
+          <div class="metric-val" id="m-range">—</div>
+          <div class="metric-sub" id="m-range-sub">Chờ mở bundle</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Điểm TB 36 Trục</div>
+          <div class="metric-val" id="m-avg-bps">—</div>
+          <div class="metric-sub" id="m-grade-s">rul-sqlite WASM</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Tổng Cảnh / Chương</div>
+          <div class="metric-val" id="m-scenes">—</div>
+          <div class="metric-sub" id="m-wasm-ms">Query latency</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Active RL Rewards</div>
+          <div class="metric-val" id="m-rl">—</div>
+          <div class="metric-sub" id="m-rl-sub">0 secret leak</div>
+        </div>
+      </div>
+
+      <div id="chapter-hero" class="card chapter-hero panel-hidden">
+        <img id="hero-cover" alt="Bìa chương">
+        <div class="stack">
+          <div>
+            <span class="badge s" id="hero-badge">RULB1 · SHA-256 Verified</span>
+            <h2 id="hero-title" style="margin:8px 0 4px;">—</h2>
+            <p id="hero-sub" class="muted" style="margin:0;">—</p>
+          </div>
+          <p id="hero-meta" class="small muted" style="margin:0;"></p>
+          <div class="chapter-pills" id="chapter-pills"></div>
+        </div>
+      </div>
+
+      <div id="scene-container" class="scene-stream"></div>
+    </section>
+
+    <!-- ================= TAB 2: WASM EDITOR ================= -->
+    <section id="view-editor" role="tabpanel" aria-labelledby="tab-editor" class="panel-hidden">
+      <div class="toolbar">
+        <select id="ed-load-scene" aria-label="Nạp cảnh từ truyện đang mở"></select>
+        <button class="btn" id="btn-ed-load">Nạp vào Editor</button>
+        <span class="spacer"></span>
+        <span class="pill" id="ed-score-pill">WASM 36-Axis: —</span>
+        <button class="btn" id="btn-ed-save-draft">Lưu nháp (IndexedDB)</button>
+        <button class="btn primary" id="btn-ed-export-rulb">Export .rulb đã ký SHA-256</button>
+      </div>
+
+      <div class="editor-layout">
+        <div class="card stack">
+          <h3 style="margin:0;">Kịch bản Song ngữ &amp; Mã 3D (<code>.pipe</code>)</h3>
+          <div class="grid-2">
+            <label class="field">Tiêu đề truyện (VI)<input type="text" id="ed-story-vi" value="Tây Du Ký — Chương Mới"></label>
+            <label class="field">Story Title (EN)<input type="text" id="ed-story-en" value="Journey to the West — Remix"></label>
+          </div>
+          <div class="grid-2">
+            <label class="field">Tiêu đề cảnh (VI)<input type="text" id="ed-title-vi" value="Đại Náo Hoa Quả Sơn"></label>
+            <label class="field">Scene Title (EN)<input type="text" id="ed-title-en" value="Storm over Flower-Fruit Mountain"></label>
+          </div>
+          <label class="field">Lời dẫn (VI)<textarea id="ed-nar-vi" rows="2">Tôn Ngộ Không giương cao Như Ý Kim Cô Bổng giữa sấm chớp mây vàng!</textarea></label>
+          <label class="field">Narrator (EN)<textarea id="ed-nar-en" rows="2">Sun Wukong raises the Ruyi Jingu Bang amid golden lightning clouds!</textarea></label>
+          <div class="grid-2">
+            <label class="field">Nhân vật nói (VI)<input type="text" id="ed-spk-vi" value="Tôn Ngộ Không"></label>
+            <label class="field">SFX<input type="text" id="ed-sfx" value="ÙNGGGG!"></label>
+          </div>
+          <label class="field">Thoại (VI)<input type="text" id="ed-dlg-vi" value="Trời đất kia ơi, xem bản lĩnh của Mỹ Hầu Vương!"></label>
+          <label class="field">Dialogue (EN)<input type="text" id="ed-dlg-en" value="Heavens above, behold the Handsome Monkey King!"></label>
+          <label class="field">Tải ảnh nền riêng (tuỳ chọn)<input type="file" id="ed-img-upload" accept="image/*"></label>
+          <label class="field">
+            Mã 3D <code>bob-alien</code> (<code>.pipe</code> Z-up — kéo chuột trên khung 3D để xoay)
+            <textarea id="ed-pipe" rows="10"></textarea>
+          </label>
+          <div class="row">
+            <label class="field" style="flex:1;">Hiệu ứng Comic WASM
+              <select id="ed-fx">
+                <option value="0">Gốc (PBR Preview)</option>
+                <option value="1" selected>Cel-Shaded + Viền Mực Sobel</option>
+                <option value="2">Mythic Gold Halftone</option>
+                <option value="3">Manga Monochrome Screentone</option>
+              </select>
+            </label>
+            <button class="btn teal" id="btn-ed-render" style="align-self:flex-end;">Render 3D WASM</button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card stack">
+            <div class="row">
+              <strong>Viewport 3D WASM (<code>comic_render.wasm</code>)</strong>
+              <span class="spacer"></span>
+              <span class="small muted" id="ed-3d-stats">Kéo để xoay · Cuộn để zoom</span>
+            </div>
+            <div class="wasm-canvas-box">
+              <canvas id="ed-canvas-3d" width="384" height="288"></canvas>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="row">
+              <strong>Xem trước Đóng chữ Động (Canvas2D — 0 chồng chéo)</strong>
+              <span class="spacer"></span>
+              <select id="ed-preview-lang" aria-label="Ngôn ngữ xem trước">
+                <option value="bi">Song ngữ</option>
+                <option value="vi">VI</option>
+                <option value="en">EN</option>
+              </select>
+              <button class="btn" id="btn-ed-use-3d">Dùng frame 3D làm nền</button>
+            </div>
+            <div class="scene-canvas-wrap" style="border-radius:10px;border:1px solid var(--border);">
+              <canvas id="ed-canvas-preview" width="960" height="720"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 3: STUDIO SYNC ================= -->
+    <section id="view-sync" role="tabpanel" aria-labelledby="tab-sync" class="panel-hidden">
+      <div class="grid-2">
+        <div class="card stack">
+          <h3 style="margin:0;">Kết nối Private AIKit Studio (<code>:8422</code>)</h3>
+          <p class="small muted" style="margin:0;">
+            Đồng bộ 2 chiều giữa máy cá nhân (<code>AIKit Studio.app</code> có Metal GPU, Active RL, Google SSO) và trang GitHub Pages công khai qua CORS + Private Network Access.
+          </p>
+          <div class="row">
+            <input type="url" id="studio-url-input" value="http://127.0.0.1:8422" style="flex:1;" aria-label="Studio URL">
+            <button class="btn primary" id="btn-studio-probe">Kiểm tra kết nối</button>
+          </div>
+          <div id="sync-status-log" class="status-log">Chưa kiểm tra…</div>
+          <div class="row">
+            <button class="btn teal" id="btn-push-editor">Đẩy bản nháp Editor → Studio</button>
+            <button class="btn" id="btn-open-pr-guide">Hướng dẫn Publish Public PR</button>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="row">
+            <h3 style="margin:0;">Thư viện <code>.rulb</code> trên Private Studio</h3>
+            <span class="spacer"></span>
+            <button class="btn" id="btn-studio-refresh">Tải lại danh sách</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Slug</th>
+                  <th>Kích thước</th>
+                  <th>SHA-256</th>
+                  <th>Hành động</th>
+                </tr>
+              </thead>
+              <tbody id="studio-stories-tbody">
+                <tr><td colspan="4" class="muted">Kết nối Studio để xem danh sách…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 4: RULB1 INSPECTOR ================= -->
+    <section id="view-inspect" role="tabpanel" aria-labelledby="tab-inspect" class="panel-hidden">
+      <div class="card stack">
+        <div class="row">
+          <div>
+            <h3 style="margin:0;">Kiểm tra cấu trúc <code>RULB1</code> (75+ entries, SHA-256)</h3>
+            <p class="small muted" style="margin:2px 0 0;">
+              Tương thích 100% với <code>AIKitLLC/rul-sqlite</code> <code>BundleView::open</code>. Xem <a href="SPEC_RULB1_STORY.md" target="_blank" rel="noopener">SPEC_RULB1_STORY.md</a>.
+            </p>
+          </div>
+          <span class="spacer"></span>
+          <button class="btn primary" id="btn-verify-all">Xác thực SHA-256 toàn bộ entries</button>
+        </div>
+        <div id="inspect-summary" class="small muted">Mở 1 file .rulb để kiểm tra.</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Entry Name</th>
+                <th>Kind</th>
+                <th>Offset</th>
+                <th>Bytes</th>
+                <th>SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="inspect-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dlg-pr-guide">
+    <h3 style="margin-top:0;">Đăng truyện mới lên Public GitHub Pages</h3>
+    <ol class="small" style="line-height:1.7;">
+      <li>Trong tab <strong>Sáng Tạo WASM</strong> (hoặc từ <code>AIKit Studio</code>), xuất 1 file <code>&lt;slug&gt;.rulb</code> đã xác thực SHA-256 &amp; <code>0</code> leak.</li>
+      <li>Hoặc bấm <strong>Stage for Public Pages</strong> từ Studio để copy thẳng vào <code>docs/stories/</code> và cập nhật <code>docs/stories/catalog.json</code>.</li>
+      <li>Chạy kiểm tra cục bộ: <code>rulb-story-pack verify docs/stories/&lt;slug&gt;.rulb</code>.</li>
+      <li>Mở Pull Request lên <code>AIKitLLC/aikit-comic-pages</code> → GitHub Actions CI tự động kiểm định SHA-256 &amp; chống leak → Merge là tự lên sóng GitHub Pages!</li>
+    </ol>
+    <div class="row" style="justify-content:flex-end;margin-top:16px;">
+      <button class="btn primary" id="btn-close-pr-guide">Đóng</button>
+    </div>
+  </dialog>
+
+  <footer class="app-footer">
+    <span>AIKit Comic Pages · Public <code>RULB1</code> Format (Zero-Server GitHub Pages)</span>
+    <span><a href="SPEC_RULB1_STORY.md" target="_blank" rel="noopener">Spec RULB1</a> · <a href="stories/catalog.json" target="_blank" rel="noopener">catalog.json</a></span>
+  </footer>
+
+  <div id="toast" class="toast panel-hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

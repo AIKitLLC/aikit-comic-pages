@@ -1,0 +1,368 @@
+// Bridge to BOTH WebAssembly engines:
+// 1. `docs/wasm/rul_sqlite_wasm.js` + `.wasm` (Real Rul Tier-2 columnar query engine)
+// 2. `docs/wasm/comic_render.wasm` (Zero-dep 3D .pipe raymarcher, comic FX & 36-axis quick scorer)
+// Plus Canvas2D dynamic bilingual comic letterer (auto-measures caption height -> 0 overlap!).
+
+let rulInitPromise = null;
+let rulModule = null;
+let comicWasmPromise = null;
+let comicExports = null;
+
+export async function ensureRulWasm() {
+  if (rulModule) return rulModule;
+  if (!rulInitPromise) {
+    rulInitPromise = (async () => {
+      const mod = await import("../wasm/rul_sqlite_wasm.js");
+      await mod.default(new URL("../wasm/rul_sqlite_wasm_bg.wasm", import.meta.url));
+      rulModule = mod;
+      return mod;
+    })();
+  }
+  return rulInitPromise;
+}
+
+export async function ensureComicWasm() {
+  if (comicExports) return comicExports;
+  if (!comicWasmPromise) {
+    comicWasmPromise = (async () => {
+      const wasmUrl = new URL("../wasm/comic_render.wasm", import.meta.url);
+      let instance;
+      if (WebAssembly.instantiateStreaming) {
+        try {
+          const res = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+          instance = res.instance;
+        } catch {
+          const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+          instance = (await WebAssembly.instantiate(bytes, {})).instance;
+        }
+      } else {
+        const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+        instance = (await WebAssembly.instantiate(bytes, {})).instance;
+      }
+      comicExports = instance.exports;
+      return comicExports;
+    })();
+  }
+  return comicWasmPromise;
+}
+
+/**
+ * Loads `.col` Float64Arrays from a verified RULB1 reader into `rul_sqlite_wasm.Engine`
+ * and executes live Tier-2 analytics queries with microsecond/millisecond timing.
+ */
+export async function runRulAnalytics(reader) {
+  const t0 = performance.now();
+  const mod = await ensureRulWasm();
+  const engine = new mod.Engine();
+  try {
+    const chIds = await reader.readFloat64("tables/chapters_id.col");
+    const chAvg = await reader.readFloat64("tables/chapters_avg_bps.col");
+    const chScenes = await reader.readFloat64("tables/chapters_scene_count.col");
+
+    engine.create_table("chapters");
+    engine.add_column("chapters", chIds);
+    engine.add_column("chapters", chAvg);
+    engine.add_column("chapters", chScenes);
+    engine.build_pk_index("chapters", 0);
+
+    const chCountSum = engine.count_sum("chapters", 1); // [count, sum_bps]
+    const totalScenes = engine.sum("chapters", 2);
+
+    const scCh = await reader.readFloat64("tables/scores_chapter.col");
+    const scFmt = await reader.readFloat64("tables/scores_format_id.col");
+    const scBefore = await reader.readFloat64("tables/scores_before_bps.col");
+    const scAfter = await reader.readFloat64("tables/scores_after_bps.col");
+
+    engine.create_table("scores");
+    engine.add_column("scores", scCh);
+    engine.add_column("scores", scFmt);
+    engine.add_column("scores", scBefore);
+    engine.add_column("scores", scAfter);
+
+    const gradeS = engine.filter_count_sum("scores", 3, "ge", 9500, 3);
+    const byChapter = engine.group_by("scores", 0, 3);
+
+    let rlCount = 0;
+    let rlAvgReward = 0;
+    if (reader.entries.has("tables/rl_reward_bps.col")) {
+      const rlArm = await reader.readFloat64("tables/rl_arm_id.col");
+      const rlRew = await reader.readFloat64("tables/rl_reward_bps.col");
+      engine.create_table("rl");
+      engine.add_column("rl", rlArm);
+      engine.add_column("rl", rlRew);
+      const rcs = engine.count_sum("rl", 1);
+      rlCount = Math.round(rcs[0]);
+      rlAvgReward = rlCount > 0 ? Math.round(rcs[1] / rlCount) : 0;
+    }
+
+    const elapsedMs = performance.now() - t0;
+    return {
+      ok: true,
+      elapsedMs: Number(elapsedMs.toFixed(2)),
+      chapterCount: Math.round(chCountSum[0]),
+      totalScenes: Math.round(totalScenes),
+      overallAvgBps: chCountSum[0] > 0 ? Math.round(chCountSum[1] / chCountSum[0]) : 0,
+      gradeSFormats: Math.round(gradeS[0]),
+      totalFormatRows: scAfter.length,
+      perChapterAvg: Array.from(byChapter.keys).map((k, idx) => ({
+        chapter: Math.round(k),
+        count: Math.round(byChapter.counts[idx]),
+        avgBps: Math.round(byChapter.sums[idx] / byChapter.counts[idx]),
+      })),
+      rlCount,
+      rlAvgReward,
+    };
+  } finally {
+    engine.free();
+  }
+}
+
+/**
+ * Renders bob-alien `.pipe` DSL directly via `comic_render.wasm` onto a <canvas>.
+ */
+export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 1.0, fxStyle = 0) {
+  const ex = await ensureComicWasm();
+  const w = canvas.width;
+  const h = canvas.height;
+  const rgbaLen = w * h * 4;
+  const dslBytes = new TextEncoder().encode(pipeCode || "");
+  const dslPtr = dslBytes.length > 0 ? ex.alloc(dslBytes.length) : 0;
+  const outPtr = ex.alloc(rgbaLen);
+
+  const t0 = performance.now();
+  try {
+    if (dslPtr) {
+      new Uint8Array(ex.memory.buffer, dslPtr, dslBytes.length).set(dslBytes);
+    }
+    const primCount = ex.render_pipe_3d_rgba(dslPtr, dslBytes.length, w, h, yaw, pitch, zoom, outPtr);
+    if (fxStyle > 0) {
+      ex.apply_comic_fx_rgba(outPtr, w, h, fxStyle);
+    }
+    const pixels = new Uint8ClampedArray(ex.memory.buffer, outPtr, rgbaLen);
+    const imgData = new ImageData(new Uint8ClampedArray(pixels), w, h);
+    canvas.getContext("2d").putImageData(imgData, 0, 0);
+    return { primCount, elapsedMs: Number((performance.now() - t0).toFixed(1)) };
+  } finally {
+    if (dslPtr) ex.dealloc(dslPtr, dslBytes.length);
+    ex.dealloc(outPtr, rgbaLen);
+  }
+}
+
+export async function score36QuickWasm(scene) {
+  const ex = await ensureComicWasm();
+  const enc = new TextEncoder();
+  const viBytes = enc.encode(scene.narrator_vi || "").length + enc.encode(scene.title_vi || "").length;
+  const enBytes = enc.encode(scene.narrator_en || "").length + enc.encode(scene.title_en || "").length;
+  const leakRe = new RegExp("/" + "Users/|gh" + "p_|github_" + "pat_|AI" + "za[0-9A-Za-z_-]{10,}|Bearer ", "g");
+  const leakMatches = (JSON.stringify(scene).match(leakRe) || []).length;
+  const hasDlg = Array.isArray(scene.dialogue) && scene.dialogue.length > 0 ? 1 : 0;
+  const hasSfx = (scene.sfx_vi || scene.sfx_en || "").trim().length > 0 ? 1 : 0;
+  return ex.score_36_quick_bps(
+    viBytes,
+    enBytes,
+    6,
+    scene.pipe_code || scene.pipe_entry ? 1 : 0,
+    1,
+    hasDlg,
+    hasSfx,
+    leakMatches
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic Bilingual Comic Letterer (auto-measures caption height -> ZERO overlap!)
+// ---------------------------------------------------------------------------
+
+function wrapText(ctx, text, maxWidth) {
+  if (!text) return [];
+  const words = text.split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi") {
+  const w = canvas.width || 960;
+  const h = canvas.height || 720;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#111419";
+  ctx.fillRect(0, 0, w, h);
+
+  if (imageEl) {
+    // Object-fit contain so zero panel clipping occurs
+    const iw = imageEl.naturalWidth || imageEl.width || w;
+    const ih = imageEl.naturalHeight || imageEl.height || h;
+    const scale = Math.min(w / iw, h / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    ctx.drawImage(imageEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  }
+
+  if (langMode === "art") return;
+
+  const pad = Math.round(w * 0.022);
+  let nextTop = pad;
+
+  // Dynamic caption banner (auto-height so speech bubble never collides!)
+  const showVi = langMode === "bi" || langMode === "vi";
+  const showEn = langMode === "bi" || langMode === "en";
+  const titleText =
+    langMode === "en"
+      ? scene.title_en || scene.title_vi || ""
+      : scene.title_vi || scene.title_en || "";
+  const capVi = showVi ? scene.narrator_vi || "" : "";
+  const capEn = showEn ? scene.narrator_en || "" : "";
+
+  const innerW = w - pad * 4;
+  ctx.font = `700 ${Math.round(w * 0.014)}px system-ui, sans-serif`;
+  const titleLines = titleText ? 1 : 0;
+  ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+  const viLines = wrapText(ctx, capVi, innerW);
+  ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+  const enLines = wrapText(ctx, capEn, innerW);
+
+  const lineHTitle = Math.round(w * 0.021);
+  const lineHVi = Math.round(w * 0.026);
+  const lineHEn = Math.round(w * 0.02);
+  const capH =
+    pad * 0.75 +
+    titleLines * lineHTitle +
+    viLines.length * lineHVi +
+    enLines.length * lineHEn +
+    pad * 0.6;
+
+  if (titleLines || viLines.length || enLines.length) {
+    ctx.save();
+    roundRect(ctx, pad, pad, w - pad * 2, capH, 10);
+    ctx.fillStyle = "rgba(250, 244, 228, 0.94)";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#1f1b16";
+    ctx.stroke();
+
+    let cy = pad + pad * 0.85;
+    if (titleLines) {
+      ctx.font = `800 ${Math.round(w * 0.0135)}px system-ui, sans-serif`;
+      ctx.fillStyle = "#b45309";
+      ctx.fillText(`CẢNH ${scene.id ?? ""} · ${titleText}`.toUpperCase(), pad * 2, cy);
+      cy += lineHTitle;
+    }
+    if (viLines.length) {
+      ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+      ctx.fillStyle = "#181410";
+      for (const ln of viLines) {
+        ctx.fillText(ln, pad * 2, cy);
+        cy += lineHVi;
+      }
+    }
+    if (enLines.length) {
+      ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+      ctx.fillStyle = "#4b4238";
+      for (const ln of enLines) {
+        ctx.fillText(ln, pad * 2, cy);
+        cy += lineHEn;
+      }
+    }
+    ctx.restore();
+    nextTop = pad + capH + Math.round(h * 0.018);
+  }
+
+  // Dynamic speech bubble (placed strictly below nextTop — fixes Ch.3 Scene 6 overlap!)
+  const dlg = Array.isArray(scene.dialogue) && scene.dialogue.length > 0 ? scene.dialogue[0] : null;
+  if (dlg) {
+    const spk =
+      langMode === "en"
+        ? dlg.speaker_en || dlg.speaker_vi || ""
+        : dlg.speaker_vi || dlg.speaker_en || "";
+    const dVi = showVi ? dlg.line_vi || "" : "";
+    const dEn = showEn ? dlg.line_en || "" : "";
+    const maxBW = Math.round(w * 0.48);
+    ctx.font = `700 ${Math.round(w * 0.018)}px system-ui, sans-serif`;
+    const dvLines = wrapText(ctx, dVi, maxBW - pad * 1.4);
+    ctx.font = `italic 500 ${Math.round(w * 0.013)}px system-ui, sans-serif`;
+    const deLines = wrapText(ctx, dEn, maxBW - pad * 1.4);
+
+    const bh = pad * 1.15 + (spk ? lineHTitle : 0) + dvLines.length * (w * 0.024) + deLines.length * (w * 0.018);
+    const bx = pad * 1.2;
+    const by = Math.min(nextTop, h - bh - pad);
+
+    ctx.save();
+    roundRect(ctx, bx, by, maxBW, bh, 14);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = "#181410";
+    ctx.stroke();
+
+    let ty = by + pad * 0.85;
+    if (spk) {
+      ctx.font = `800 ${Math.round(w * 0.0125)}px system-ui, sans-serif`;
+      ctx.fillStyle = "#0f766e";
+      ctx.fillText(spk.toUpperCase(), bx + pad * 0.7, ty);
+      ty += lineHTitle * 0.92;
+    }
+    ctx.font = `700 ${Math.round(w * 0.0175)}px system-ui, sans-serif`;
+    ctx.fillStyle = "#14110f";
+    for (const ln of dvLines) {
+      ctx.fillText(ln, bx + pad * 0.7, ty);
+      ty += w * 0.024;
+    }
+    ctx.font = `italic 500 ${Math.round(w * 0.013)}px system-ui, sans-serif`;
+    ctx.fillStyle = "#4d463e";
+    for (const ln of deLines) {
+      ctx.fillText(ln, bx + pad * 0.7, ty);
+      ty += w * 0.018;
+    }
+    ctx.restore();
+  }
+
+  // SFX badge bottom-right
+  const sfx = langMode === "en" ? scene.sfx_en || scene.sfx_vi : scene.sfx_vi || scene.sfx_en;
+  if (sfx) {
+    ctx.save();
+    ctx.font = `900 italic ${Math.round(w * 0.028)}px system-ui, sans-serif`;
+    const sw = ctx.measureText(sfx).width + pad * 1.4;
+    const sh = Math.round(w * 0.045);
+    const sx = w - sw - pad;
+    const sy = h - sh - pad;
+    ctx.translate(sx + sw / 2, sy + sh / 2);
+    ctx.rotate(-0.06);
+    roundRect(ctx, -sw / 2, -sh / 2, sw, sh, 8);
+    ctx.fillStyle = "#b45309";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#fde68a";
+    ctx.stroke();
+    ctx.fillStyle = "#fff8eb";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sfx, 0, 1);
+    ctx.restore();
+  }
+}

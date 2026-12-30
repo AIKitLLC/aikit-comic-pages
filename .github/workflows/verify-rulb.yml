@@ -1,0 +1,31 @@
+name: Verify RULB1 Stories & Zero Leaks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test & build rulb-story-pack
+        run: |
+          cargo test --manifest-path tools/rulb-story-pack/Cargo.toml
+          cargo build --manifest-path tools/rulb-story-pack/Cargo.toml --release
+      - name: Verify every .rulb story bundle
+        run: |
+          for f in docs/stories/*.rulb; do
+            echo "Verifying $f..."
+            tools/rulb-story-pack/target/release/rulb-story-pack verify "$f"
+          done
+      - name: Validate catalog.json & zero local path leaks
+        run: |
+          python3 -c 'import json; d=json.load(open("docs/stories/catalog.json")); assert d["schema"]=="aikit.rulb.catalog/v1"; assert len(d["stories"])>=1; print("CATALOG_OK", len(d["stories"]))'
+          if grep -rnE --exclude-dir=target --exclude-dir=.git --exclude='*.rulb' '(/Users/[a-zA-Z0-9._-]+/|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})' docs/ tools/ crates/ scripts/ 2>/dev/null; then
+            echo "ERROR: Leak pattern detected!"
+            exit 1
+          fi
+          echo "ZERO_LEAKS_OK"

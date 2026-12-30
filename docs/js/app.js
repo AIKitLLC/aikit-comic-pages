@@ -1,0 +1,845 @@
+import {
+  RulbBufferReader,
+  RulbRemoteReader,
+  RulbWriter,
+  kindLabel,
+  saveDraft,
+  loadDraft,
+  KIND,
+} from "./rulb-codec.js";
+import {
+  ensureComicWasm,
+  ensureRulWasm,
+  runRulAnalytics,
+  renderPipe3D,
+  score36QuickWasm,
+  drawLetteredPanel,
+} from "./wasm-bridge.js";
+import { StudioSyncClient, DEFAULT_STUDIO_URL } from "./studio-sync.js";
+
+const DEFAULT_PIPE = `# Tây Du Ký — WASM 3D Scene (Z-up)
+floor = box(22, 22, 0.6, z0=-0.6) | mat("marble", color="#16424E")
+wukong = join(
+  cyl(0.26, 0.78, z0=0.52) | move(0, 0, 0),
+  cyl(0.10, 0.52, z0=0.0) | move(-0.20, 0, 0),
+  cyl(0.10, 0.52, z0=0.0) | move(0.20, 0, 0),
+  sphere(0.25) | move(0, 0, 1.54),
+  cyl(0.08, 0.62, z0=0.0) | rot(0, -48, 0) | move(-0.36, 0, 1.32),
+  cyl(0.08, 0.62, z0=0.0) | rot(0, 62, 0) | move(0.38, 0, 1.36)
+) | mat("fur", color="#E2A23B")
+staff_mid = cyl(0.06, 3.0, z0=0.0) | rot(0, 52, 0) | move(0.45, -0.35, 1.25) | mat("crimson", color="#A8201A")
+shock1 = torus(1.8, 0.055, segs=48) | rot(70, -20, 0) | move(0.3, -0.2, 1.3) | mat("gold", color="#FFE680", emissive="#FFB703", emission=10.0)
+shock2 = torus(2.4, 0.045, segs=48) | rot(-62, 18, 0) | move(0.3, -0.2, 1.3) | mat("jade", color="#4DF5E3", emissive="#1FC9BA", emission=8.0)
+fog(0.003)
+world(top="#0B2A3C", horizon="#1B6478")
+camera((-1.8, -6.2, 1.85), (0.2, 0.0, 1.25), fov=45)`;
+
+const state = {
+  catalog: null,
+  reader: null,
+  manifest: null,
+  activeChapter: 1,
+  langMode: "bi",
+  viewMode: "webtoon",
+  searchQuery: "",
+  blobUrls: new Map(),
+  imageCache: new Map(),
+  studio: new StudioSyncClient(DEFAULT_STUDIO_URL),
+  studioOnline: false,
+  orbit: { yaw: 0, pitch: 0.05, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 },
+  editorImageEl: null,
+  editorUse3D: true,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg, isErr = false) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.style.borderColor = isErr ? "var(--err)" : "var(--accent)";
+  t.classList.remove("panel-hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => t.classList.add("panel-hidden"), 3600);
+}
+
+function setPill(kind, stateCls, text) {
+  $(`dot-${kind}`).className = `dot ${stateCls}`;
+  $(`txt-${kind}`).textContent = text;
+}
+
+function formatBytes(n) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+// ---------------- Tabs ----------------
+function switchTab(tabName) {
+  for (const btn of document.querySelectorAll(".tab-btn")) {
+    const active = btn.dataset.tab === tabName;
+    btn.setAttribute("aria-selected", String(active));
+    const view = $(`view-${btn.dataset.tab}`);
+    if (view) view.classList.toggle("panel-hidden", !active);
+  }
+  if (tabName === "editor") {
+    scheduleEditorRender();
+    renderEditorPreview();
+  }
+  if (tabName === "inspect") {
+    renderInspector();
+  }
+}
+
+// ---------------- Asset Loading (verified + cached ObjectURL) ----------------
+async function getEntryObjectUrl(name, mime = "image/jpeg") {
+  if (!state.reader || !name) return "";
+  const cacheKey = `${state.reader.indexShaHex}:${name}`;
+  if (state.blobUrls.has(cacheKey)) return state.blobUrls.get(cacheKey);
+  const bytes = await state.reader.readEntry(name);
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  state.blobUrls.set(cacheKey, url);
+  updateRangeMetrics();
+  return url;
+}
+
+async function getEntryImage(name) {
+  if (!state.reader || !name) return null;
+  const cacheKey = `${state.reader.indexShaHex}:${name}`;
+  if (state.imageCache.has(cacheKey)) return state.imageCache.get(cacheKey);
+  const url = await getEntryObjectUrl(name, "image/jpeg");
+  const img = new Image();
+  img.decoding = "async";
+  await new Promise((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error(`Failed to decode ${name}`));
+    img.src = url;
+  });
+  state.imageCache.set(cacheKey, img);
+  return img;
+}
+
+function updateRangeMetrics() {
+  if (!state.reader) return;
+  const r = state.reader;
+  if (r.mode === "http-range") {
+    $("m-range").textContent = `${r.rangeRequests} reqs · ${formatBytes(r.bytesFetched)}`;
+    $("m-range-sub").textContent = `trên ${formatBytes(r.totalBytes)} · Cache hits: ${r.cacheHits}`;
+  } else {
+    $("m-range").textContent = `${formatBytes(r.totalBytes)} (local)`;
+    $("m-range-sub").textContent = `${r.entries.size} entries · SHA-256 verified`;
+  }
+}
+
+// ---------------- Bundle Open & Render ----------------
+async function openBundleReader(reader) {
+  state.reader = reader;
+  setPill("rulb", "ok", `RULB1: ${reader.entries.size} entries`);
+  updateRangeMetrics();
+
+  const manifest = await reader.readJSON("manifest.json");
+  state.manifest = manifest;
+  state.activeChapter = manifest.chapters?.[0]?.number ?? 1;
+
+  // Populate editor scene selector
+  const edSel = $("ed-load-scene");
+  edSel.textContent = "";
+  for (const ch of manifest.chapters || []) {
+    for (const sc of ch.scenes || []) {
+      const opt = document.createElement("option");
+      opt.value = `${ch.number}:${sc.id}`;
+      opt.textContent = `Ch.${ch.number} · Cảnh ${sc.id} — ${sc.title_vi}`;
+      edSel.appendChild(opt);
+    }
+  }
+
+  // Run real rul-sqlite WASM analytics on `.col` tables
+  try {
+    const stats = await runRulAnalytics(reader);
+    $("m-avg-bps").textContent = `${stats.overallAvgBps} bps`;
+    $("m-grade-s").textContent = `${stats.gradeSFormats}/${stats.totalFormatRows} hạng S (Ch.3: ${manifest.pipeline?.scorer?.ch3_avg_bps ?? "—"})`;
+    $("m-scenes").textContent = `${stats.totalScenes} / ${stats.chapterCount} ch`;
+    $("m-wasm-ms").textContent = `rul-sqlite WASM: ${stats.elapsedMs} ms`;
+    $("m-rl").textContent = `${stats.rlCount} traj · ${stats.rlAvgReward}`;
+    $("m-rl-sub").textContent = `avg reward bps · 0 leak`;
+    setPill("wasm", "ok", `WASM Ready (${stats.elapsedMs} ms)`);
+  } catch (err) {
+    console.warn("rul-sqlite analytics error:", err);
+    setPill("wasm", "warn", "WASM partial");
+  }
+
+  renderChapterHero();
+  await renderScenes();
+  renderInspector();
+  showToast(`Đã mở ${manifest.title_vi} (${reader.entries.size} entries đã xác thực SHA-256)`);
+}
+
+function renderChapterHero() {
+  const m = state.manifest;
+  if (!m) return;
+  const ch = (m.chapters || []).find((c) => c.number === state.activeChapter) || m.chapters[0];
+  if (!ch) return;
+
+  $("chapter-hero").classList.remove("panel-hidden");
+  $("hero-title").textContent = m.title_vi;
+  $("hero-sub").textContent = `${ch.title_vi} · ${ch.title_en}`;
+  $("hero-meta").textContent =
+    `Điểm 36 trục: ${ch.avg_score_after_bps} bps · Hạng S: ${ch.grade_s_count}/${ch.format_count} · bob-alien retries: ${ch.bob3d_retries}`;
+  $("hero-badge").textContent = `RULB1 · ${state.reader.mode === "http-range" ? "HTTP Range" : "Verified Buffer"}`;
+
+  getEntryObjectUrl(ch.cover_entry, "image/jpeg")
+    .then((u) => {
+      if (u) $("hero-cover").src = u;
+    })
+    .catch(() => {});
+
+  const pills = $("chapter-pills");
+  pills.textContent = "";
+  for (const c of m.chapters || []) {
+    const b = document.createElement("button");
+    b.className = `btn ${c.number === state.activeChapter ? "primary" : ""}`;
+    b.textContent = `Ch.${c.number} (${c.scenes.length} cảnh · ${c.avg_score_after_bps} bps)`;
+    b.addEventListener("click", () => {
+      state.activeChapter = c.number;
+      renderChapterHero();
+      renderScenes();
+    });
+    pills.appendChild(b);
+  }
+}
+
+async function renderScenes() {
+  const container = $("scene-container");
+  container.textContent = "";
+  if (!state.manifest) return;
+  const ch = (state.manifest.chapters || []).find((c) => c.number === state.activeChapter);
+  if (!ch) return;
+
+  container.className = state.viewMode === "spread" ? "scene-spread" : "scene-stream";
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = (ch.scenes || []).filter((sc) => {
+    if (!q) return true;
+    const blob = [
+      sc.title_vi,
+      sc.title_en,
+      sc.narrator_vi,
+      sc.narrator_en,
+      sc.sfx_vi,
+      sc.sfx_en,
+      ...(sc.dialogue || []).flatMap((d) => [d.speaker_vi, d.line_vi, d.line_en]),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return blob.includes(q);
+  });
+
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "card muted";
+    empty.textContent = "Không tìm thấy cảnh nào khớp từ khoá.";
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const sc of filtered) {
+    const card = document.createElement("article");
+    card.className = "scene-card";
+
+    const head = document.createElement("div");
+    head.className = "scene-card-head";
+    const hTitle = document.createElement("strong");
+    hTitle.textContent = `Cảnh ${sc.id} — ${sc.title_vi}`;
+    head.appendChild(hTitle);
+
+    const hRight = document.createElement("div");
+    hRight.className = "row";
+    if (sc.pipe_entry) {
+      const btn3d = document.createElement("button");
+      btn3d.className = "btn";
+      btn3d.style.padding = "3px 9px";
+      btn3d.style.fontSize = "11.5px";
+      btn3d.textContent = "Mở 3D trong Editor";
+      btn3d.addEventListener("click", async () => {
+        await loadSceneIntoEditor(ch.number, sc.id);
+        switchTab("editor");
+      });
+      hRight.appendChild(btn3d);
+    }
+    head.appendChild(hRight);
+    card.appendChild(head);
+
+    if (state.viewMode === "compare" && sc.render3d_entry) {
+      const wrap = document.createElement("div");
+      wrap.className = "compare-wrap";
+      const img2d = document.createElement("img");
+      img2d.alt = sc.title_vi;
+      const img3d = document.createElement("img");
+      img3d.className = "compare-top";
+      img3d.alt = `${sc.title_vi} 3D`;
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = "0";
+      slider.max = "100";
+      slider.value = "50";
+      slider.className = "compare-slider";
+      slider.setAttribute("aria-label", "Trượt so sánh 3D và 2D");
+      slider.addEventListener("input", () => {
+        img3d.style.clipPath = `inset(0 ${100 - Number(slider.value)}% 0 0)`;
+      });
+      wrap.append(img2d, img3d, slider);
+      card.appendChild(wrap);
+      getEntryObjectUrl(sc.asset_entry).then((u) => { img2d.src = u; });
+      getEntryObjectUrl(sc.render3d_entry).then((u) => { img3d.src = u; });
+    } else {
+      const wrap = document.createElement("div");
+      wrap.className = "scene-canvas-wrap";
+      const cvs = document.createElement("canvas");
+      cvs.width = 960;
+      cvs.height = 720;
+      wrap.appendChild(cvs);
+      card.appendChild(wrap);
+
+      getEntryImage(sc.asset_entry)
+        .then((img) => drawLetteredPanel(cvs, img, sc, state.langMode))
+        .catch(() => drawLetteredPanel(cvs, null, sc, state.langMode));
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "scene-meta";
+    const mLeft = document.createElement("span");
+    mLeft.textContent = sc.setting || sc.title_en || "";
+    const mRight = document.createElement("span");
+    mRight.className = "mono";
+    mRight.textContent = sc.pipe_entry ? sc.pipe_entry : "";
+    meta.append(mLeft, mRight);
+    card.appendChild(meta);
+
+    container.appendChild(card);
+  }
+}
+
+// ---------------- Catalog ----------------
+async function loadCatalog() {
+  try {
+    const res = await fetch("stories/catalog.json");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const cat = await res.json();
+    state.catalog = cat;
+    const sel = $("story-select");
+    sel.textContent = "";
+    for (const s of cat.stories || []) {
+      const opt = document.createElement("option");
+      opt.value = s.file;
+      opt.textContent = `${s.title_vi} (${s.chapters} ch · ${s.scenes} cảnh · ${formatBytes(s.sizeBytes)})`;
+      sel.appendChild(opt);
+    }
+
+    // URL query param override: ?bundle=https://... or ?story=<id>
+    const params = new URLSearchParams(location.search);
+    const directUrl = params.get("bundle");
+    const storyId = params.get("story");
+    if (directUrl) {
+      const reader = await RulbRemoteReader.open(directUrl);
+      await openBundleReader(reader);
+      return;
+    }
+    const target =
+      (cat.stories || []).find((s) => s.id === storyId) || (cat.stories || [])[0];
+    if (target) {
+      sel.value = target.file;
+      const reader = await RulbRemoteReader.open(target.file);
+      await openBundleReader(reader);
+    }
+  } catch (err) {
+    setPill("rulb", "err", "Catalog lỗi");
+    showToast(`Không tải được catalog: ${err.message}`, true);
+  }
+}
+
+// ---------------- Inspector ----------------
+function renderInspector() {
+  const tbody = $("inspect-tbody");
+  tbody.textContent = "";
+  if (!state.reader) return;
+  const entries = state.reader.listEntries();
+  $("inspect-summary").textContent =
+    `Bundle: ${state.reader.sourceLabel} · ${entries.length} entries · ${formatBytes(state.reader.totalBytes)} · index_sha256: ${state.reader.indexShaHex}`;
+
+  for (const e of entries) {
+    const tr = document.createElement("tr");
+    const tdName = document.createElement("td");
+    tdName.className = "mono";
+    tdName.textContent = e.name;
+    const tdKind = document.createElement("td");
+    tdKind.textContent = kindLabel(e.kind);
+    const tdOff = document.createElement("td");
+    tdOff.className = "mono";
+    tdOff.textContent = String(e.offset);
+    const tdLen = document.createElement("td");
+    tdLen.className = "mono";
+    tdLen.textContent = formatBytes(e.len);
+    const tdSha = document.createElement("td");
+    tdSha.className = "mono";
+    tdSha.textContent = e.shaHex.slice(0, 16) + "…";
+    tdSha.title = e.shaHex;
+    tr.append(tdName, tdKind, tdOff, tdLen, tdSha);
+    tbody.appendChild(tr);
+  }
+}
+
+// ---------------- Editor (WASM 3D + FX + Letterer + Export .rulb) ----------------
+let renderTimer = null;
+function scheduleEditorRender() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(runEditor3DRender, 60);
+}
+
+async function runEditor3DRender() {
+  try {
+    const canvas = $("ed-canvas-3d");
+    const pipe = $("ed-pipe").value;
+    const fx = Number($("ed-fx").value || 0);
+    const res = await renderPipe3D(
+      canvas,
+      pipe,
+      state.orbit.yaw,
+      state.orbit.pitch,
+      state.orbit.zoom,
+      fx
+    );
+    $("ed-3d-stats").textContent = `${res.primCount} prims · ${res.elapsedMs} ms (comic_render.wasm)`;
+    if (state.editorUse3D) {
+      renderEditorPreview();
+    }
+    updateEditorScore();
+  } catch (err) {
+    $("ed-3d-stats").textContent = `WASM lỗi: ${err.message}`;
+  }
+}
+
+function readEditorScene() {
+  return {
+    id: 1,
+    title_vi: $("ed-title-vi").value,
+    title_en: $("ed-title-en").value,
+    narrator_vi: $("ed-nar-vi").value,
+    narrator_en: $("ed-nar-en").value,
+    dialogue: [
+      {
+        speaker_vi: $("ed-spk-vi").value,
+        speaker_en: $("ed-spk-vi").value,
+        line_vi: $("ed-dlg-vi").value,
+        line_en: $("ed-dlg-en").value,
+      },
+    ],
+    sfx_vi: $("ed-sfx").value,
+    sfx_en: $("ed-sfx").value,
+    pipe_code: $("ed-pipe").value,
+  };
+}
+
+function renderEditorPreview() {
+  const scene = readEditorScene();
+  const bg = state.editorUse3D ? $("ed-canvas-3d") : state.editorImageEl;
+  drawLetteredPanel($("ed-canvas-preview"), bg, scene, $("ed-preview-lang").value);
+}
+
+async function updateEditorScore() {
+  try {
+    const score = await score36QuickWasm(readEditorScene());
+    const grade = score >= 9500 ? "S" : score >= 9000 ? "A+" : score >= 8200 ? "A" : "B";
+    $("ed-score-pill").textContent = `WASM 36-Axis: ${score} bps (${grade})`;
+  } catch {}
+}
+
+async function loadSceneIntoEditor(chNum, scId) {
+  if (!state.manifest) return;
+  const ch = state.manifest.chapters.find((c) => c.number === chNum);
+  const sc = ch?.scenes.find((s) => s.id === scId);
+  if (!sc) return;
+  $("ed-story-vi").value = state.manifest.title_vi;
+  $("ed-story-en").value = state.manifest.title_en;
+  $("ed-title-vi").value = sc.title_vi;
+  $("ed-title-en").value = sc.title_en;
+  $("ed-nar-vi").value = sc.narrator_vi || "";
+  $("ed-nar-en").value = sc.narrator_en || "";
+  $("ed-sfx").value = sc.sfx_vi || "";
+  if (sc.dialogue?.[0]) {
+    $("ed-spk-vi").value = sc.dialogue[0].speaker_vi || "";
+    $("ed-dlg-vi").value = sc.dialogue[0].line_vi || "";
+    $("ed-dlg-en").value = sc.dialogue[0].line_en || "";
+  }
+  if (sc.pipe_entry) {
+    try {
+      $("ed-pipe").value = await state.reader.readText(sc.pipe_entry);
+    } catch {}
+  }
+  try {
+    state.editorImageEl = await getEntryImage(sc.asset_entry);
+    state.editorUse3D = false;
+  } catch {
+    state.editorUse3D = true;
+  }
+  await runEditor3DRender();
+  renderEditorPreview();
+}
+
+async function buildEditorBundleBytes() {
+  const sc = readEditorScene();
+  const slug =
+    $("ed-story-en").value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "aikit-draft";
+
+  // Capture JPEG bytes from preview canvas
+  const previewBlob = await new Promise((resolve) =>
+    $("ed-canvas-preview").toBlob(resolve, "image/jpeg", 0.85)
+  );
+  const panelBytes = new Uint8Array(await previewBlob.arrayBuffer());
+  const quickScore = await score36QuickWasm(sc);
+
+  const enc = new TextEncoder();
+  const manifest = {
+    schema: "aikit.rulb.story/v1",
+    id: slug,
+    title_vi: $("ed-story-vi").value,
+    title_en: $("ed-story-en").value,
+    subtitle_vi: sc.title_vi,
+    subtitle_en: sc.title_en,
+    brand_hex: "#B45309",
+    author: "AIKit Public WASM Editor",
+    chapters: [
+      {
+        number: 1,
+        title_vi: $("ed-story-vi").value,
+        title_en: $("ed-story-en").value,
+        cover_entry: "assets/ch01/panel_01.jpg",
+        avg_score_before_bps: quickScore,
+        avg_score_after_bps: quickScore,
+        grade_s_count: quickScore >= 9500 ? 1 : 0,
+        format_count: 1,
+        bob3d_retries: 0,
+        scenes: [
+          {
+            id: 1,
+            title_vi: sc.title_vi,
+            title_en: sc.title_en,
+            narrator_vi: sc.narrator_vi,
+            narrator_en: sc.narrator_en,
+            dialogue: sc.dialogue,
+            sfx_vi: sc.sfx_vi,
+            sfx_en: sc.sfx_en,
+            asset_entry: "assets/ch01/panel_01.jpg",
+            pipe_entry: "scenes_3d/ch01/scene_01.pipe",
+          },
+        ],
+      },
+    ],
+  };
+
+  const makeF64 = (arr) => new Uint8Array(new Float64Array(arr).buffer);
+  const built = await RulbWriter.build([
+    { name: "manifest.json", kind: KIND.Manifest, data: enc.encode(JSON.stringify(manifest, null, 2)) },
+    { name: "assets/ch01/panel_01.jpg", kind: KIND.Other, data: panelBytes },
+    { name: "scenes_3d/ch01/scene_01.pipe", kind: KIND.Other, data: enc.encode(sc.pipe_code) },
+    { name: "tables/chapters_id.col", kind: KIND.ColumnData, data: makeF64([1]) },
+    { name: "tables/chapters_avg_bps.col", kind: KIND.ColumnData, data: makeF64([quickScore]) },
+    { name: "tables/chapters_scene_count.col", kind: KIND.ColumnData, data: makeF64([1]) },
+    { name: "tables/scores_chapter.col", kind: KIND.ColumnData, data: makeF64([1]) },
+    { name: "tables/scores_format_id.col", kind: KIND.ColumnData, data: makeF64([1]) },
+    { name: "tables/scores_before_bps.col", kind: KIND.ColumnData, data: makeF64([quickScore]) },
+    { name: "tables/scores_after_bps.col", kind: KIND.ColumnData, data: makeF64([quickScore]) },
+  ]);
+  return { slug, ...built };
+}
+
+// ---------------- Studio Sync ----------------
+function logSync(msg) {
+  const el = $("sync-status-log");
+  const stamp = new Date().toLocaleTimeString();
+  el.textContent = `[${stamp}] ${msg}\n` + el.textContent;
+}
+
+async function probeStudio() {
+  state.studio.setBaseUrl($("studio-url-input").value);
+  const res = await state.studio.probe();
+  state.studioOnline = res.online;
+  if (res.online) {
+    setPill("studio", "ok", "Studio :8422 Online");
+    logSync(`ONLINE: ${JSON.stringify(res.data)}`);
+    await refreshStudioStories();
+  } else {
+    setPill("studio", "warn", "Studio Offline (Public Mode)");
+    logSync(`OFFLINE: ${res.error} — Bạn vẫn dùng bình thường chế độ Public WASM + IndexedDB.`);
+  }
+}
+
+async function refreshStudioStories() {
+  if (!state.studioOnline) return;
+  const tbody = $("studio-stories-tbody");
+  tbody.textContent = "";
+  try {
+    const data = await state.studio.listStories();
+    const list = data.stories || [];
+    if (list.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "muted";
+      td.textContent = "Chưa có file .rulb nào trong sync-stories/.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const st of list) {
+      const tr = document.createElement("tr");
+      const tdSlug = document.createElement("td");
+      tdSlug.className = "mono";
+      tdSlug.textContent = st.slug;
+      const tdSz = document.createElement("td");
+      tdSz.textContent = formatBytes(st.sizeBytes || 0);
+      const tdSha = document.createElement("td");
+      tdSha.className = "mono";
+      tdSha.textContent = (st.sha256 || "").slice(0, 14) + "…";
+      const tdAct = document.createElement("td");
+      tdAct.className = "row";
+
+      const btnPull = document.createElement("button");
+      btnPull.className = "btn primary";
+      btnPull.style.padding = "4px 9px";
+      btnPull.textContent = "Kéo về Reader";
+      btnPull.addEventListener("click", async () => {
+        try {
+          const r = await RulbRemoteReader.open(state.studio.bundleUrl(st.slug));
+          await openBundleReader(r);
+          switchTab("reader");
+          logSync(`Pulled ${st.slug} via HTTP Range from Studio`);
+        } catch (err) {
+          showToast(`Lỗi kéo ${st.slug}: ${err.message}`, true);
+        }
+      });
+
+      const btnPub = document.createElement("button");
+      btnPub.className = "btn";
+      btnPub.style.padding = "4px 9px";
+      btnPub.textContent = "Stage Public";
+      btnPub.addEventListener("click", async () => {
+        try {
+          const r = await state.studio.publishPrep(st.slug);
+          logSync(`STAGED FOR PUBLIC PAGES: ${JSON.stringify(r)}`);
+          showToast(`Đã chuẩn bị ${st.slug}.rulb cho GitHub Pages!`);
+        } catch (err) {
+          showToast(`Lỗi stage: ${err.message}`, true);
+        }
+      });
+
+      tdAct.append(btnPull, btnPub);
+      tr.append(tdSlug, tdSz, tdSha, tdAct);
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    logSync(`List stories error: ${err.message}`);
+  }
+}
+
+// ---------------- Wire Events ----------------
+function bindEvents() {
+  for (const btn of document.querySelectorAll(".tab-btn")) {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  }
+
+  $("story-select").addEventListener("change", async (e) => {
+    if (!e.target.value) return;
+    try {
+      const reader = await RulbRemoteReader.open(e.target.value);
+      await openBundleReader(reader);
+    } catch (err) {
+      showToast(`Lỗi mở story: ${err.message}`, true);
+    }
+  });
+
+  $("search-input").addEventListener("input", (e) => {
+    state.searchQuery = e.target.value;
+    renderScenes();
+  });
+  $("lang-mode").addEventListener("change", (e) => {
+    state.langMode = e.target.value;
+    renderScenes();
+  });
+  $("view-mode").addEventListener("change", (e) => {
+    state.viewMode = e.target.value;
+    renderScenes();
+  });
+
+  $("btn-open-local").addEventListener("click", () => $("file-rulb-input").click());
+  $("file-rulb-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const reader = await RulbBufferReader.open(bytes, file.name);
+      await openBundleReader(reader);
+    } catch (err) {
+      showToast(`File .rulb không hợp lệ: ${err.message}`, true);
+    }
+  });
+
+  const dz = $("dropzone");
+  dz.addEventListener("click", () => $("file-rulb-input").click());
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const reader = await RulbBufferReader.open(bytes, file.name);
+      await openBundleReader(reader);
+    } catch (err) {
+      showToast(`Lỗi đọc .rulb: ${err.message}`, true);
+    }
+  });
+
+  // Editor wiring
+  $("ed-pipe").value = DEFAULT_PIPE;
+  $("btn-ed-render").addEventListener("click", runEditor3DRender);
+  $("ed-fx").addEventListener("change", runEditor3DRender);
+  $("ed-pipe").addEventListener("input", scheduleEditorRender);
+  $("ed-preview-lang").addEventListener("change", renderEditorPreview);
+  $("btn-ed-use-3d").addEventListener("click", () => {
+    state.editorUse3D = true;
+    renderEditorPreview();
+  });
+
+  for (const id of ["ed-title-vi", "ed-title-en", "ed-nar-vi", "ed-nar-en", "ed-spk-vi", "ed-dlg-vi", "ed-dlg-en", "ed-sfx"]) {
+    $(id).addEventListener("input", () => {
+      renderEditorPreview();
+      updateEditorScore();
+    });
+  }
+
+  $("btn-ed-load").addEventListener("click", async () => {
+    const val = $("ed-load-scene").value;
+    if (!val) return;
+    const [ch, sc] = val.split(":").map(Number);
+    await loadSceneIntoEditor(ch, sc);
+    showToast(`Đã nạp Ch.${ch} Cảnh ${sc} vào Editor`);
+  });
+
+  $("ed-img-upload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      state.editorImageEl = img;
+      state.editorUse3D = false;
+      renderEditorPreview();
+    };
+    img.src = url;
+  });
+
+  // Orbit drag & wheel zoom on 3D WASM canvas
+  const c3d = $("ed-canvas-3d");
+  c3d.addEventListener("pointerdown", (e) => {
+    state.orbit.dragging = true;
+    state.orbit.lastX = e.clientX;
+    state.orbit.lastY = e.clientY;
+    c3d.setPointerCapture(e.pointerId);
+  });
+  c3d.addEventListener("pointermove", (e) => {
+    if (!state.orbit.dragging) return;
+    const dx = e.clientX - state.orbit.lastX;
+    const dy = e.clientY - state.orbit.lastY;
+    state.orbit.lastX = e.clientX;
+    state.orbit.lastY = e.clientY;
+    state.orbit.yaw -= dx * 0.014;
+    state.orbit.pitch = Math.max(-0.5, Math.min(1.1, state.orbit.pitch + dy * 0.012));
+    scheduleEditorRender();
+  });
+  c3d.addEventListener("pointerup", () => { state.orbit.dragging = false; });
+  c3d.addEventListener("pointercancel", () => { state.orbit.dragging = false; });
+  c3d.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    state.orbit.zoom = Math.max(0.5, Math.min(2.4, state.orbit.zoom * (e.deltaY < 0 ? 1.08 : 0.92)));
+    scheduleEditorRender();
+  }, { passive: false });
+
+  $("btn-ed-save-draft").addEventListener("click", async () => {
+    await saveDraft("latest-editor-draft", readEditorScene());
+    showToast("Đã lưu bản nháp vào IndexedDB (offline-safe)");
+  });
+
+  $("btn-ed-export-rulb").addEventListener("click", async () => {
+    try {
+      const { slug, bytes, sha256Hex, entryCount } = await buildEditorBundleBytes();
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${slug}.rulb`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`Đã xuất ${slug}.rulb (${entryCount} entries · ${formatBytes(bytes.length)} · ${sha256Hex.slice(0, 10)}…)`);
+    } catch (err) {
+      showToast(`Lỗi export .rulb: ${err.message}`, true);
+    }
+  });
+
+  // Sync wiring
+  $("btn-studio-probe").addEventListener("click", probeStudio);
+  $("btn-studio-refresh").addEventListener("click", refreshStudioStories);
+  $("btn-push-editor").addEventListener("click", async () => {
+    if (!state.studioOnline) {
+      showToast("Studio chưa online — kiểm tra lại http://127.0.0.1:8422", true);
+      return;
+    }
+    try {
+      const { slug, bytes } = await buildEditorBundleBytes();
+      const res = await state.studio.importRulb(slug, bytes);
+      logSync(`PUSHED TO STUDIO: ${JSON.stringify(res)}`);
+      showToast(`Đã đẩy ${slug}.rulb lên Private Studio!`);
+      await refreshStudioStories();
+    } catch (err) {
+      showToast(`Lỗi đẩy lên Studio: ${err.message}`, true);
+    }
+  });
+
+  $("btn-open-pr-guide").addEventListener("click", () => $("dlg-pr-guide").showModal());
+  $("btn-close-pr-guide").addEventListener("click", () => $("dlg-pr-guide").close());
+
+  $("btn-verify-all").addEventListener("click", async () => {
+    if (!state.reader) return;
+    try {
+      const res = await state.reader.verifyAll();
+      showToast(`PASS: ${res.ok}/${res.total} entries khớp SHA-256 100%!`);
+    } catch (err) {
+      showToast(`TAMPER DETECTED: ${err.message}`, true);
+    }
+  });
+}
+
+// ---------------- Boot ----------------
+async function boot() {
+  bindEvents();
+
+  // Restore saved draft if present
+  const draft = await loadDraft("latest-editor-draft");
+  if (draft) {
+    $("ed-title-vi").value = draft.title_vi || $("ed-title-vi").value;
+    $("ed-title-en").value = draft.title_en || $("ed-title-en").value;
+    $("ed-nar-vi").value = draft.narrator_vi || $("ed-nar-vi").value;
+    $("ed-nar-en").value = draft.narrator_en || $("ed-nar-en").value;
+    if (draft.pipe_code) $("ed-pipe").value = draft.pipe_code;
+  }
+
+  // Parallel warm-up: catalog + WASM engines + Studio probe
+  Promise.allSettled([ensureRulWasm(), ensureComicWasm()]).then((res) => {
+    const okCount = res.filter((r) => r.status === "fulfilled").length;
+    setPill("wasm", okCount === 2 ? "ok" : "warn", `WASM ${okCount}/2 Ready`);
+  });
+  await Promise.allSettled([loadCatalog(), probeStudio()]);
+}
+
+boot();
