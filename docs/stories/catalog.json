@@ -1,7 +1,24 @@
 {
   "schema": "aikit.rulb.catalog/v1",
-  "updatedAt": "2026-12-30T09:50:00Z",
+  "updatedAt": "2026-12-30T10:35:00Z",
   "stories": [
+    {
+      "id": "tay-du-ky-ch1-7",
+      "title_vi": "Tây Du Ký — Chương 1–7 (Tiền Truyện Đại Náo Thiên Cung)",
+      "title_en": "Journey to the West — Chapters 1–7 (Havoc in Heaven Arc)",
+      "subtitle_vi": "Từ Tiên Thạch Hoa Quả Sơn đến Hỏa Nhãn Kim Tinh & Ngũ Hành Sơn",
+      "subtitle_en": "From the Immortal Stone to Fiery Golden Eyes & Five-Elements Mountain",
+      "brand_hex": "#B91C1C",
+      "chapters": 7,
+      "scenes": 44,
+      "avgScoreBps": 9489,
+      "grade": "S",
+      "file": "stories/tay-du-ky-ch1-7.rulb",
+      "sizeBytes": 14002391,
+      "entries": 151,
+      "sha256": "1b8858470bb4a35ac984c48ea845b8877948994d772965a583fd657c4c40dff2",
+      "cover_entry": "assets/ch07/cover.jpg"
+    },
     {
       "id": "tay-du-ky-ch1-3",
       "title_vi": "Tây Du Ký — Chương 1–3",

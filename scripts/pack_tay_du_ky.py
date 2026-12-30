@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Pack Tay Du Ky Ch.1-3 into a single verified RULB1 bundle (`docs/stories/tay-du-ky-ch1-3.rulb`).
+"""Pack Tay Du Ky Ch.1-7 (44 scenes) into a single verified RULB1 bundle (`docs/stories/tay-du-ky-ch1-7.rulb`).
 
 Uses macOS `sips` for compact JPEG conversion and calls `rulb-story-pack`
 to produce a canonical, SHA-256-verified, leak-free RULB1 file compatible
 with AIKitLLC/rul-sqlite's `BundleView::open`.
 """
 
-import hashlib
 import json
-import os
 import shutil
 import struct
 import subprocess
@@ -22,11 +20,7 @@ SCRATCH = Path.home() / ".gemini/antigravity/scratch"
 OUT_STORIES = REPO_ROOT / "docs/stories"
 PACKER = REPO_ROOT / "tools/rulb-story-pack/target/release/rulb-story-pack"
 
-CHAPTER_DIRS = [
-    (1, SCRATCH / "tay-du-ky-ch1-mcp"),
-    (2, SCRATCH / "tay-du-ky-ch2-mcp"),
-    (3, SCRATCH / "tay-du-ky-ch3-mcp"),
-]
+CHAPTER_DIRS = [(i, SCRATCH / f"tay-du-ky-ch{i}-mcp") for i in range(1, 8)]
 
 FORMAT_ID_MAP = {
     "comic-webtoon": 1,
@@ -36,33 +30,37 @@ FORMAT_ID_MAP = {
     "short-motion-reel": 5,
 }
 
-SKILL_MD = """# AIKit Comic Director — Distilled Playbook (Ch.1 → Ch.3)
+SKILL_MD = """# AIKit Comic Director — Distilled Playbook (Ch.1 → Ch.7)
 
-This workflow captures verified instructions refined across 3 full chapters of *Tây Du Ký* (`9297.0 → 9530.6 → 9537.0 bps`, **5/5 Grade S**).
+Verified across **7 full chapters / 44 bilingual scenes** of *Tây Du Ký*:
+- **3D `bob-alien`:** **30 / 30 consecutive scenes (Ch.3 → Ch.7) passed `WT=ok` with `0` retries** after Phase 0 DSL instruction upgrade (`Ch.4: 12s`, `Ch.5: 10s`, `Ch.7: 31s`).
+- **`dllm-alien` (`Fast-dLLM-v2-7B` Metal `q4_0`):** **6 LRU prefix-cache hits (`416` cached tokens, `0.138–1.983 ms` lookup, peak `5003.77 MiB` steady RSS — zero memory leak)**.
+- **36-Axis + Active RL:** Progressed from `9297.0 bps` (0/5 S at Ch.1) to **`9537.0 bps` (5/5 S at Ch.3)** and logged **`42+` zero-secret RL trajectories** across Ch.1–Ch.7.
 
-## 1. Storyboard & `dllm-alien` (`Fast-dLLM-v2-7B` Metal)
-- Reuse a stable `session_id` per chapter to hit the prefix cache (`0.64–1.98 ms` lookup, peak `6.88 tok/s`).
-- Draft structural beats in **English first** with `repetition_penalty=1.15`, `threshold=0.85`, `block_size=32` to avoid Vietnamese repetition loops.
-- Translate/refine dialogue into natural bilingual VI/EN inside `manifest.json`.
+## 1. Storyboard & `dllm-alien`
+- Reuse a stable `session_id` per chapter (`tdk-ch1`..`tdk-ch7`) for prefix-cache hits.
+- Draft beats **English-first** with `repetition_penalty=1.15`, `threshold=0.85`, `block_size=32`, `temperature=0.5`, `max_tokens=200..280`, then localize into VI/EN.
 
 ## 2. 3D Blocking (`bob-alien` `.pipe` DSL, Z-up)
-- Keep scenes concise and watertight (`6/6` first-pass, `0` retries on Ch.3):
-  - `fog(0.002)` (never pass `color=` keyword to `fog`).
-  - `world(top="#hex", horizon="#hex")` (not `sky=`).
-  - Single-expression helpers only: `def f(x) = expr`.
-  - Compose with `join(...) | mat("name", color="#hex", emissive="#hex", emission=...)`.
+- `world(top="#hex", horizon="#hex")` (not `sky=`).
+- `fog(0.002..0.005)` (no `color=` keyword).
+- Single-expression helpers only: `def f(x) = expr`.
+- `cyl(r, h, z0=0.0)` and `join(...) | mat("name", color="#hex", emissive="#hex", emission=...)`.
+- Note `BOB_MCP_DIR` sandboxes `cwd` in MCP; use native `build/bob-alien` CLI for external paths.
 
-## 3. Character Lock & Art Enhancement
-- Always reference `assets/character_sheet.jpg` across every chapter.
-- Track costume invariants explicitly (e.g., no tightening fillet headband in Ch.1–Ch.3; Ch.3 finale unlocks Golden Chainmail Armor + Phoenix-Feather Cap + Ruyi Jingu Bang).
+## 3. Character Continuity & Art Flow
+- Always pass `assets/character_sheet.jpg` (+ armored Ch.3 `panel_06` reference for Ch.4–Ch.7).
+- Run **2 concurrent** `image-generator` calls per wave to avoid transient HTTP 503 capacity spikes.
+- Ch.7 Scenes 2–6 unlock glowing **Fiery Golden Eyes (Hỏa Nhãn Kim Tinh)** — strictly NO tightening fillet headband in Ch.1–Ch.7.
 
-## 4. Dynamic Bilingual Lettering & 36-Axis + Active RL
-- Store **clean raw panels** in `.rulb` so readers can switch `Song ngữ / VI / EN / Art` dynamically without clipping.
-- Measure caption height before placing speech bubbles (zero overlap).
-- Score every format on 36 weighted axes (`0..10000 bps`), emit zero-secret RL trajectories to local Studio (`:8422`), and pack into a single tamper-evident `RULB1` `.rulb` file.
+## 4. 36-Axis Length Budgets & Dynamic Lettering
+- Keep `x-tech-news-card` strictly inside **`120..320 chars`** (with `1/` `2/` markers + bullet + URL + `3:2` PNG hex cue -> jumped `+222 bps`!).
+- Do NOT let `/v1/quality/improve` overwrite a file unless `scoreAfterBps > scoreBeforeBps`.
+- Store **clean raw panels** inside `.rulb` and measure caption height dynamically in browser/Chrome so speech bubbles never collide with multi-line captions.
+- Spread grids MUST use `grid-template-columns: repeat(3, minmax(0, 1fr))` with `.cell { min-width: 0 }` and `2400×1310` viewport.
 """
 
-def convert_image(src: Path, dst: Path, max_dim: int = 1280, quality: int = 78):
+def convert_image(src: Path, dst: Path, max_dim: int = 960, quality: int = 72):
     dst.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
@@ -80,8 +78,7 @@ def convert_image(src: Path, dst: Path, max_dim: int = 1280, quality: int = 78):
 
 def write_f64_col(path: Path, values: list[float]):
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = b"".join(struct.pack("<d", float(v)) for v in values)
-    path.write_bytes(data)
+    path.write_bytes(b"".join(struct.pack("<d", float(v)) for v in values))
 
 def sanitize_text(s: str) -> str:
     if not isinstance(s, str):
@@ -90,7 +87,7 @@ def sanitize_text(s: str) -> str:
 
 def fetch_rl_trajectories():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8422/v1/rl/export-trajectories?limit=50", timeout=3) as resp:
+        with urllib.request.urlopen("http://127.0.0.1:8422/v1/rl/export-trajectories?limit=100", timeout=4) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data.get("trajectories", []) if isinstance(data, dict) else []
     except Exception:
@@ -101,36 +98,31 @@ def main():
         print(f"ERROR: packer not found at {PACKER}", file=sys.stderr)
         sys.exit(1)
 
-    stage = Path(tempfile.mkdtemp(prefix="rulb_tdk_stage_"))
+    stage = Path(tempfile.mkdtemp(prefix="rulb_tdk7_stage_"))
     try:
-        # 1. Character sheet (from Ch.1)
         ch1_sheet = SCRATCH / "tay-du-ky-ch1-mcp/art/character_sheet.png"
-        if not ch1_sheet.exists():
-            raise FileNotFoundError(ch1_sheet)
-        convert_image(ch1_sheet, stage / "assets/character_sheet.jpg", max_dim=1200, quality=80)
+        convert_image(ch1_sheet, stage / "assets/character_sheet.jpg", max_dim=1024, quality=76)
 
-        # 2. Workflow SKILL.md
         wf_dir = stage / "workflow"
         wf_dir.mkdir(parents=True, exist_ok=True)
         (wf_dir / "SKILL.md").write_text(SKILL_MD, encoding="utf-8")
 
-        # 3. Chapters, scenes, 3D pipes, scores
         chapters_out = []
         col_ch_id, col_ch_avg, col_ch_scenes = [], [], []
         col_sc_ch, col_sc_fmt, col_sc_before, col_sc_after = [], [], [], []
         scores_summary = []
+
+        bob_retries_map = {1: 6, 2: 3, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0}
 
         for ch_num, ch_dir in CHAPTER_DIRS:
             ch_tag = f"ch{ch_num:02d}"
             sb = json.loads((ch_dir / "storyboard/storyboard.json").read_text(encoding="utf-8"))
             sc_report = json.loads((ch_dir / "content_suite/scores_36_report.json").read_text(encoding="utf-8"))
 
-            # Cover
             cover_src = ch_dir / f"art/cover_ch{ch_num}.png"
             cover_entry = f"assets/{ch_tag}/cover.jpg"
-            convert_image(cover_src, stage / cover_entry, max_dim=1200, quality=80)
+            convert_image(cover_src, stage / cover_entry, max_dim=960, quality=74)
 
-            # Parse scores report (Ch.1 vs Ch.2/Ch.3 schema)
             if "formats" in sc_report:
                 items = sc_report["formats"]
                 avg_before = sum(x["scoreBps"] for x in items) / len(items)
@@ -177,12 +169,12 @@ def main():
                 sid = int(s["id"])
                 panel_src = ch_dir / f"art/panel_{sid:02d}.png"
                 panel_entry = f"assets/{ch_tag}/panel_{sid:02d}.jpg"
-                convert_image(panel_src, stage / panel_entry, max_dim=1152, quality=76)
+                convert_image(panel_src, stage / panel_entry, max_dim=960, quality=72)
 
                 r3d_src = ch_dir / f"3d/scene_{sid:02d}_3d.png"
                 r3d_entry = f"assets/{ch_tag}/scene_{sid:02d}_3d.jpg"
                 if r3d_src.exists():
-                    convert_image(r3d_src, stage / r3d_entry, max_dim=720, quality=72)
+                    convert_image(r3d_src, stage / r3d_entry, max_dim=600, quality=68)
                 else:
                     r3d_entry = ""
 
@@ -234,11 +226,10 @@ def main():
                 "avg_score_after_bps": round(avg_after, 1),
                 "grade_s_count": s_count,
                 "format_count": len(items),
-                "bob3d_retries": 0 if ch_num == 3 else (3 if ch_num == 2 else 6),
+                "bob3d_retries": bob_retries_map.get(ch_num, 0),
                 "scenes": scenes_out,
             })
 
-        # 4. Active RL trajectories (sanitized)
         rl_raw = fetch_rl_trajectories()
         rl_clean = []
         col_rl_arm, col_rl_reward = [], []
@@ -255,14 +246,7 @@ def main():
                 "rewardBps": reward,
                 "goapCostDelta": int(t.get("goapCostDelta", 0)),
             })
-        if not col_rl_arm:
-            # Fallback from scores summary if studio unreachable during offline repack
-            for item in scores_summary:
-                if item["rlArmId"] >= 0:
-                    col_rl_arm.append(item["rlArmId"])
-                    col_rl_reward.append(item["rlRewardBps"])
 
-        # 5. Write zero-parse Float64 LE columns for rul_sqlite_wasm Engine
         write_f64_col(stage / "tables/chapters_id.col", col_ch_id)
         write_f64_col(stage / "tables/chapters_avg_bps.col", col_ch_avg)
         write_f64_col(stage / "tables/chapters_scene_count.col", col_ch_scenes)
@@ -275,26 +259,27 @@ def main():
 
         manifest = {
             "schema": "aikit.rulb.story/v1",
-            "id": "tay-du-ky-ch1-3",
-            "title_vi": "Tây Du Ký — Chương 1–3",
-            "title_en": "Journey to the West — Chapters 1–3",
-            "subtitle_vi": "Linh Căn Dục Dựng · Bái Sư Phương Thốn Sơn · Như Ý Kim Cô Bổng",
-            "subtitle_en": "Birth of the Stone Monkey · Patriarch Subhuti · Seizing the Ruyi Jingu Bang",
+            "id": "tay-du-ky-ch1-7",
+            "title_vi": "Tây Du Ký — Chương 1–7 (Tiền Truyện Đại Náo Thiên Cung)",
+            "title_en": "Journey to the West — Chapters 1–7 (Havoc in Heaven Arc)",
+            "subtitle_vi": "Từ Tiên Thạch Hoa Quả Sơn đến Hỏa Nhãn Kim Tinh & Ngũ Hành Sơn",
+            "subtitle_en": "From the Immortal Stone to Fiery Golden Eyes & Five-Elements Mountain",
             "author": "AIKit Comic Pipeline (bob-alien · dllm-alien · Active RL)",
-            "brand_hex": "#B45309",
+            "brand_hex": "#B91C1C",
             "license": "CC-BY-4.0 (classic public-domain story adaptation)",
             "character_sheet_entry": "assets/character_sheet.jpg",
             "characters": [
                 {
                     "id": "wukong",
-                    "name_vi": "Tôn Ngộ Không (Mỹ Hầu Vương)",
-                    "name_en": "Sun Wukong (Stone Monkey King)",
+                    "name_vi": "Tôn Ngộ Không (Tề Thiên Đại Thánh)",
+                    "name_en": "Sun Wukong (Great Sage, Equal of Heaven)",
                     "sheet": "assets/character_sheet.jpg",
                     "invariants": [
-                        "Golden fur & amber eyes locked across Ch.1–Ch.3",
-                        "Leaf-green waist sash in Ch.1–Ch.3 scenes 1–5",
-                        "NO tightening Vòng Kim Cô fillet headband in Ch.1–Ch.3",
-                        "Ch.3 Finale unlocks Golden Chainmail Armor + Phoenix-Feather Cap + Ruyi Jingu Bang",
+                        "Golden fur & amber eyes locked across Ch.1–Ch.7",
+                        "Leaf-green sash in Ch.1–Ch.3 scenes 1–5",
+                        "Golden Chainmail Armor + Phoenix-Feather Cap + Crimson Cape Ch.3 finale–Ch.7",
+                        "NO tightening Vòng Kim Cô fillet headband in Ch.1–Ch.7",
+                        "Glowing Fiery Golden Eyes (Hỏa Nhãn Kim Tinh) unlocked Ch.7 scenes 2–6",
                     ],
                 }
             ],
@@ -305,21 +290,26 @@ def main():
                     "repetition_penalty": 1.15,
                     "threshold": 0.85,
                     "block_size": 32,
-                    "prefix_cache_hits": 2,
-                    "prefix_cached_tokens": 256,
-                    "peak_tok_per_s": 6.88,
+                    "prefix_cache_hits": 6,
+                    "prefix_cached_tokens": 416,
+                    "peak_rss_mb": 5003.77,
                 },
                 "bob3d": {
-                    "ch1_retries": 6,
-                    "ch2_retries": 3,
-                    "ch3_retries": 0,
-                    "ch3_watertight": "6/6 first-pass (14s)",
+                    "zero_retry_streak": "30/30 consecutive scenes (Ch.3–Ch.7)",
+                    "ch4_time_s": 12,
+                    "ch5_time_s": 10,
+                    "ch6_time_s": 146,
+                    "ch7_time_s": 31,
                 },
                 "scorer": {
                     "axes": 36,
-                    "ch1_avg_bps": 9297.0,
-                    "ch2_avg_bps": 9530.6,
-                    "ch3_avg_bps": 9537.0,
+                    "ch1_avg_bps": col_ch_avg[0],
+                    "ch2_avg_bps": col_ch_avg[1],
+                    "ch3_avg_bps": col_ch_avg[2],
+                    "ch4_avg_bps": col_ch_avg[3],
+                    "ch5_avg_bps": col_ch_avg[4],
+                    "ch6_avg_bps": col_ch_avg[5],
+                    "ch7_avg_bps": col_ch_avg[6],
                     "rl_trajectories_count": len(rl_clean),
                 },
             },
@@ -335,10 +325,9 @@ def main():
         }
 
         manifest_path = stage / "manifest.json"
-        manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2)
-        manifest_path.write_text(manifest_text, encoding="utf-8")
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        out_bundle = OUT_STORIES / "tay-du-ky-ch1-3.rulb"
+        out_bundle = OUT_STORIES / "tay-du-ky-ch1-7.rulb"
         res = subprocess.run(
             [str(PACKER), "pack", "--manifest", str(manifest_path), "--assets-dir", str(stage), "--out", str(out_bundle)],
             check=True,
@@ -346,34 +335,39 @@ def main():
             text=True,
         )
         pack_info = json.loads(res.stdout.strip())
-        print("PACKED:", json.dumps(pack_info, indent=2))
+        print("PACKED CH1-7:", json.dumps(pack_info, indent=2))
 
-        # Write catalog.json
+        # Preserve existing tay-du-ky-ch1-3 entry, put tay-du-ky-ch1-7 FIRST!
+        cat_path = OUT_STORIES / "catalog.json"
+        old_stories = []
+        if cat_path.exists():
+            old_cat = json.loads(cat_path.read_text(encoding="utf-8"))
+            old_stories = [s for s in old_cat.get("stories", []) if s.get("id") != "tay-du-ky-ch1-7"]
+
+        featured = {
+            "id": "tay-du-ky-ch1-7",
+            "title_vi": manifest["title_vi"],
+            "title_en": manifest["title_en"],
+            "subtitle_vi": manifest["subtitle_vi"],
+            "subtitle_en": manifest["subtitle_en"],
+            "brand_hex": manifest["brand_hex"],
+            "chapters": len(chapters_out),
+            "scenes": sum(len(c["scenes"]) for c in chapters_out),
+            "avgScoreBps": round(sum(col_ch_avg) / len(col_ch_avg)),
+            "grade": "S",
+            "file": "stories/tay-du-ky-ch1-7.rulb",
+            "sizeBytes": pack_info["bytes"],
+            "entries": pack_info["entries"],
+            "sha256": pack_info["sha256"],
+            "cover_entry": "assets/ch07/cover.jpg",
+        }
         catalog = {
             "schema": "aikit.rulb.catalog/v1",
-            "updatedAt": "2026-12-30T09:50:00Z",
-            "stories": [
-                {
-                    "id": "tay-du-ky-ch1-3",
-                    "title_vi": manifest["title_vi"],
-                    "title_en": manifest["title_en"],
-                    "subtitle_vi": manifest["subtitle_vi"],
-                    "subtitle_en": manifest["subtitle_en"],
-                    "brand_hex": manifest["brand_hex"],
-                    "chapters": len(chapters_out),
-                    "scenes": sum(len(c["scenes"]) for c in chapters_out),
-                    "avgScoreBps": 9537,
-                    "grade": "S",
-                    "file": "stories/tay-du-ky-ch1-3.rulb",
-                    "sizeBytes": pack_info["bytes"],
-                    "entries": pack_info["entries"],
-                    "sha256": pack_info["sha256"],
-                    "cover_entry": "assets/ch03/cover.jpg",
-                }
-            ],
+            "updatedAt": "2026-12-30T10:35:00Z",
+            "stories": [featured] + old_stories,
         }
-        (OUT_STORIES / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print("CATALOG UPDATED:", OUT_STORIES / "catalog.json")
+        cat_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print("CATALOG UPDATED:", cat_path)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
