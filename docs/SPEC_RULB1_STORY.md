@@ -33,7 +33,8 @@ A single immutable `.rulb` file, wire-compatible with `rulite_store::bundle::Bun
 | `assets/chXX/cover.jpg` | `255` (Other) | Clean chapter cover artwork |
 | `assets/chXX/panel_YY.jpg` | `255` (Other) | Clean raw panel artwork (lettered dynamically in browser for VI/EN/Bilingual/Art modes) |
 | `assets/chXX/scene_YY_3d.jpg` | `255` (Other) | Reference 3D blockout render (`bob-alien`) |
-| `scenes_3d/chXX/scene_YY.pipe` | `255` (Other) | Z-up `.pipe` 3D scene source (rendered interactively via `comic_render.wasm`) |
+| `scenes_3d/chXX/scene_YY.pipe` | `255` (Other) | Z-up `.pipe` 3D scene source (supports optional `explode(dx,dy,dz)`, `part(N)`, and `flow(kind,x0,y0,z0,x1,y1,z1)` directives rendered via `comic_render.wasm`) |
+| `scenes_3d/chXX/scene_YY.expl.json` | `1` (Manifest) | Optional `EXPL` assembly metadata (`part_id`, `explode_vec`, `label_vi`, `label_en`, `flow_links`); omitted in older `.rulb` bundles (100% backward-compatible) |
 | `workflow/SKILL.md` | `255` (Other) | Distilled playbook so Agents can reproduce/continue the story |
 
 ## Zero-Leak Public Contract
