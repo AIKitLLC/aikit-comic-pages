@@ -17,6 +17,8 @@ import {
   drawLetteredPanel,
 } from "./wasm-bridge.js";
 import { StudioSyncClient, DEFAULT_STUDIO_URL } from "./studio-sync.js";
+import { loadGraph } from "./story-graph.js";
+import { createStoryReader } from "./story-reader.js";
 
 const DEFAULT_PIPE = `# Tây Du Ký — WASM 3D Scene (Z-up)
 floor = box(22, 22, 0.6, z0=-0.6) | mat("marble", color="#16424E")
@@ -74,6 +76,9 @@ const state = {
   assembly: { explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 },
   editorImageEl: null,
   editorUse3D: true,
+  story: null,
+  storyMode: "play",
+  spoilersOk: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -121,7 +126,7 @@ async function getEntryObjectUrl(name, mime = "image/jpeg") {
   const cacheKey = `${state.reader.indexShaHex}:${name}`;
   if (state.blobUrls.has(cacheKey)) return state.blobUrls.get(cacheKey);
   const bytes = await state.reader.readEntry(name);
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const url = URL.createObjectURL(new Blob([bytes], { type: name.endsWith(".png") ? "image/png" : mime }));
   state.blobUrls.set(cacheKey, url);
   updateRangeMetrics();
   return url;
@@ -164,6 +169,7 @@ async function openBundleReader(reader) {
   const manifest = await reader.readJSON("manifest.json");
   state.manifest = manifest;
   state.activeChapter = manifest.chapters?.[0]?.number ?? 1;
+  const storyFault = await openStory(reader, manifest);
 
   // Populate editor scene selector
   const edSel = $("ed-load-scene");
@@ -195,7 +201,45 @@ async function openBundleReader(reader) {
   renderChapterHero();
   await renderScenes();
   renderInspector();
-  showToast(`Đã mở ${manifest.title_vi} (${reader.entries.size} entries đã xác thực SHA-256)`);
+  if (storyFault) showToast(storyFault, true);
+  else showToast(`Đã mở ${manifest.title_vi} (${reader.entries.size} entries đã xác thực SHA-256)`);
+}
+
+/** Null when the browser blocks storage; reading then works without saving. */
+function localStore() {
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
+/** A bundle with story_graph.json is read by choosing; any other bundle, or a broken graph, is read in order. */
+async function openStory(reader, manifest) {
+  state.story = null;
+  state.storyMode = "play";
+  state.spoilersOk = false;
+  try {
+    const graph = await loadGraph(reader);
+    if (graph) {
+      state.story = createStoryReader({
+        graph, manifest, slug: String(manifest.id || reader.sourceLabel), indexSha: reader.indexShaHex,
+        page: {
+          container: () => $("scene-container"), store: localStore(), langMode: () => state.langMode, sceneCard: buildSceneCard,
+          preload: (name) => { getEntryImage(name).catch(() => {}); }, toast: (m) => showToast(m, true),
+        },
+      });
+    }
+  } catch (err) {
+    return `Phần rẽ nhánh của truyện bị lỗi nên truyện hiện theo thứ tự: ${err.message}`;
+  } finally {
+    syncStoryControls();
+  }
+  return "";
+}
+
+function syncStoryControls() {
+  $("story-mode").classList.toggle("panel-hidden", !state.story);
+  $("story-mode").value = state.storyMode;
+  const playing = Boolean(state.story) && state.storyMode === "play";
+  // These list or search the whole chapter, which would give the story away.
+  for (const id of ["chapter-pills", "search-input"]) $(id).classList.toggle("panel-hidden", playing);
 }
 
 function renderChapterHero() {
@@ -238,6 +282,8 @@ async function renderScenes() {
   if (!state.manifest) return;
   const ch = (state.manifest.chapters || []).find((c) => c.number === state.activeChapter);
   if (!ch) return;
+  if (state.story && state.storyMode === "play") return state.story.draw();
+  if (state.story && !state.spoilersOk) return state.story.linearGate(() => { state.spoilersOk = true; renderScenes(); });
 
   container.className = state.viewMode === "spread" ? "scene-spread" : "scene-stream";
   const q = state.searchQuery.trim().toLowerCase();
@@ -265,81 +311,93 @@ async function renderScenes() {
     return;
   }
 
-  for (const sc of filtered) {
-    const card = document.createElement("article");
-    card.className = "scene-card";
+  for (const sc of filtered) container.appendChild(buildSceneCard(ch, sc));
+}
 
-    const head = document.createElement("div");
-    head.className = "scene-card-head";
-    const hTitle = document.createElement("strong");
-    hTitle.textContent = `Cảnh ${sc.id} — ${sc.title_vi}`;
-    head.appendChild(hTitle);
+/** The words drawn on a picture, for screen readers. */
+function spokenScene(sc) {
+  const en = state.langMode === "en";
+  const pick = (vi, other) => (en ? other || vi : vi || other) || "";
+  const lines = (sc.dialogue || []).map((d) => `${pick(d.speaker_vi, d.speaker_en)}: ${pick(d.line_vi, d.line_en)}`);
+  return [pick(sc.title_vi, sc.title_en), pick(sc.narrator_vi, sc.narrator_en), ...lines].filter(Boolean).join(". ");
+}
 
-    const hRight = document.createElement("div");
-    hRight.className = "row";
-    if (sc.pipe_entry) {
-      const btn3d = document.createElement("button");
-      btn3d.className = "btn";
-      btn3d.style.padding = "3px 9px";
-      btn3d.style.fontSize = "11.5px";
-      btn3d.textContent = "Mở 3D trong Editor";
-      btn3d.addEventListener("click", async () => {
-        await loadSceneIntoEditor(ch.number, sc.id);
-        switchTab("editor");
-      });
-      hRight.appendChild(btn3d);
-    }
-    head.appendChild(hRight);
-    card.appendChild(head);
+function buildSceneCard(ch, sc) {
+  const card = document.createElement("article");
+  card.className = "scene-card";
 
-    if (state.viewMode === "compare" && sc.render3d_entry) {
-      const wrap = document.createElement("div");
-      wrap.className = "compare-wrap";
-      const img2d = document.createElement("img");
-      img2d.alt = sc.title_vi;
-      const img3d = document.createElement("img");
-      img3d.className = "compare-top";
-      img3d.alt = `${sc.title_vi} 3D`;
-      const slider = document.createElement("input");
-      slider.type = "range";
-      slider.min = "0";
-      slider.max = "100";
-      slider.value = "50";
-      slider.className = "compare-slider";
-      slider.setAttribute("aria-label", "Trượt so sánh 3D và 2D");
-      slider.addEventListener("input", () => {
-        img3d.style.clipPath = `inset(0 ${100 - Number(slider.value)}% 0 0)`;
-      });
-      wrap.append(img2d, img3d, slider);
-      card.appendChild(wrap);
-      getEntryObjectUrl(sc.asset_entry).then((u) => { img2d.src = u; });
-      getEntryObjectUrl(sc.render3d_entry).then((u) => { img3d.src = u; });
-    } else {
-      const wrap = document.createElement("div");
-      wrap.className = "scene-canvas-wrap";
-      const cvs = document.createElement("canvas");
-      cvs.width = 960;
-      cvs.height = 720;
-      wrap.appendChild(cvs);
-      card.appendChild(wrap);
+  const head = document.createElement("div");
+  head.className = "scene-card-head";
+  const hTitle = document.createElement("strong");
+  hTitle.textContent = `Cảnh ${sc.id} — ${sc.title_vi}`;
+  head.appendChild(hTitle);
 
-      getEntryImage(sc.asset_entry)
-        .then((img) => drawLetteredPanel(cvs, img, sc, state.langMode, state.styleMode))
-        .catch(() => drawLetteredPanel(cvs, null, sc, state.langMode, state.styleMode));
-    }
-
-    const meta = document.createElement("div");
-    meta.className = "scene-meta";
-    const mLeft = document.createElement("span");
-    mLeft.textContent = sc.setting || sc.title_en || "";
-    const mRight = document.createElement("span");
-    mRight.className = "mono";
-    mRight.textContent = sc.pipe_entry ? sc.pipe_entry : "";
-    meta.append(mLeft, mRight);
-    card.appendChild(meta);
-
-    container.appendChild(card);
+  const hRight = document.createElement("div");
+  hRight.className = "row";
+  if (sc.pipe_entry) {
+    const btn3d = document.createElement("button");
+    btn3d.className = "btn";
+    btn3d.style.padding = "3px 9px";
+    btn3d.style.fontSize = "11.5px";
+    btn3d.textContent = "Mở 3D trong Editor";
+    btn3d.addEventListener("click", async () => {
+      await loadSceneIntoEditor(ch.number, sc.id);
+      switchTab("editor");
+    });
+    hRight.appendChild(btn3d);
   }
+  head.appendChild(hRight);
+  card.appendChild(head);
+
+  if (state.viewMode === "compare" && sc.render3d_entry) {
+    const wrap = document.createElement("div");
+    wrap.className = "compare-wrap";
+    const img2d = document.createElement("img");
+    img2d.alt = sc.title_vi;
+    const img3d = document.createElement("img");
+    img3d.className = "compare-top";
+    img3d.alt = `${sc.title_vi} 3D`;
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.value = "50";
+    slider.className = "compare-slider";
+    slider.setAttribute("aria-label", "Trượt so sánh 3D và 2D");
+    slider.addEventListener("input", () => {
+      img3d.style.clipPath = `inset(0 ${100 - Number(slider.value)}% 0 0)`;
+    });
+    wrap.append(img2d, img3d, slider);
+    card.appendChild(wrap);
+    getEntryObjectUrl(sc.asset_entry).then((u) => { img2d.src = u; });
+    getEntryObjectUrl(sc.render3d_entry).then((u) => { img3d.src = u; });
+  } else {
+    const wrap = document.createElement("div");
+    wrap.className = "scene-canvas-wrap";
+    const cvs = document.createElement("canvas");
+    cvs.width = 960;
+    cvs.height = 720;
+    cvs.setAttribute("role", "img");
+    cvs.setAttribute("aria-label", spokenScene(sc));
+    wrap.appendChild(cvs);
+    card.appendChild(wrap);
+
+    getEntryImage(sc.asset_entry)
+      .then((img) => drawLetteredPanel(cvs, img, sc, state.langMode, state.styleMode))
+      .catch(() => drawLetteredPanel(cvs, null, sc, state.langMode, state.styleMode));
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "scene-meta";
+  const mLeft = document.createElement("span");
+  mLeft.textContent = sc.setting || sc.title_en || "";
+  const mRight = document.createElement("span");
+  mRight.className = "mono";
+  mRight.textContent = sc.pipe_entry ? sc.pipe_entry : "";
+  meta.append(mLeft, mRight);
+  card.appendChild(meta);
+
+  return card;
 }
 
 // ---------------- Catalog ----------------
@@ -794,6 +852,12 @@ function bindEvents() {
   $("btn-export-picbook-html").addEventListener("click", () => exportActiveChapterHtml("picture_book"));
   $("view-mode").addEventListener("change", (e) => {
     state.viewMode = e.target.value;
+    renderScenes();
+  });
+
+  $("story-mode").addEventListener("change", (e) => {
+    state.storyMode = e.target.value;
+    syncStoryControls();
     renderScenes();
   });
 

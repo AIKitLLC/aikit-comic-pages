@@ -54,6 +54,10 @@ jobs:
             ./build/rulb-story-pack verify "$f"
           done
 
+      - name: Test branching story rules
+        shell: bash
+        run: node scripts/story_graph_test.mjs
+
       - name: Build & ABI-check Pure-Alien 0-import comic_render.wasm
         shell: bash
         run: |

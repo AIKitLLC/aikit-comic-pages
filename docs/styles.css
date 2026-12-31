@@ -671,3 +671,52 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 10px;
 }
+
+/* Branching stories */
+.story-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.story-head h3 {
+  margin: 0;
+  flex: 1 1 12rem;
+}
+
+.story-head h3:focus {
+  outline: none;
+}
+
+.story-play .btn,
+.story-foot .btn {
+  min-height: 44px;
+}
+
+.story-choices,
+.story-choice,
+.story-ending {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.story-choices {
+  gap: 14px;
+}
+
+.story-choice .btn {
+  text-align: start;
+  white-space: normal;
+}
+
+.btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* A long story name must not make the page wider than the screen. */
+.toolbar select {
+  max-width: 100%;
+}

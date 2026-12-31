@@ -35,7 +35,31 @@ A single immutable `.rulb` file, wire-compatible with `rulite_store::bundle::Bun
 | `assets/chXX/scene_YY_3d.jpg` | `255` (Other) | Reference 3D blockout render (`bob-alien`) |
 | `scenes_3d/chXX/scene_YY.pipe` | `255` (Other) | Z-up `.pipe` 3D scene source (supports optional `explode(dx,dy,dz)`, `part(N)`, and `flow(kind,x0,y0,z0,x1,y1,z1)` directives rendered via `comic_render.wasm`) |
 | `scenes_3d/chXX/scene_YY.expl.json` | `1` (Manifest) | Optional `EXPL` assembly metadata (`part_id`, `explode_vec`, `label_vi`, `label_en`, `flow_links`); omitted in older `.rulb` bundles (100% backward-compatible) |
+| `story_graph.json` | `1` (Manifest) | Optional branching story (`story.graph.v1`, see below). Without it the story is read in order |
 | `workflow/SKILL.md` | `255` (Other) | Distilled playbook so Agents can reproduce/continue the story |
+
+## Branching Stories (`story_graph.json`)
+
+Tùy chọn. Khi có entry này, trình đọc hiện từng đoạn và cho người đọc chọn hướng đi. Khi entry sai, trình đọc báo lỗi và hiện truyện theo thứ tự.
+
+Optional. With this entry the reader shows one segment at a time and lets the reader choose. When the entry is invalid, the reader says so and shows the story in order.
+
+| Field | Meaning |
+| :--- | :--- |
+| `schema` | `story.graph.v1` |
+| `start` | Id of the first segment |
+| `variables[]` | `{id, label, min, max, initial}`, whole numbers the story remembers (at most 16) |
+| `segments[]` | `{id, title, panels: [{episodeId, from, to}]}`; `from` and `to` are scene ids. The chapter is the one whose `episode_id` equals `episodeId`, or chapter N for `chN` |
+| `choices[]` | `{id, from, to, text, auto, whenLocked, condition[], effects[]}`. `auto` moves on without asking. `whenLocked: "hide"` hides a choice whose condition is not met; otherwise it is shown locked with the reason |
+| `condition[]` | `{var, op, value}` with `== != < <= > >=`; all must hold (at most 4) |
+| `effects[]` | `{var, op, value}` with `set` or `add`; the result is kept between `min` and `max` (at most 4) |
+| `endings[]` | `{id, segmentId, title}` |
+
+`label`, `title` and `text` are `{vi, en}`. Limits: 200 segments, 600 choices, 64 endings, 1 MB.
+
+The reading position is kept in the reader's browser, per story and `index_sha256`, and is never sent anywhere. When the bundle changes, the reader says so and starts from the beginning. Only the pictures of the current segment are loaded, plus the first picture of each segment the reader can choose next.
+
+To pack one, put `story_graph.json` at the top of the assets folder given to `rulb-story-pack pack`. A sample is built by `node scripts/pack_branching_sample.mjs`.
 
 ## Zero-Leak Public Contract
 
