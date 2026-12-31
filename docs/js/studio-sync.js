@@ -1,4 +1,4 @@
-// Sync bridge between Public GitHub Pages and Private AIKit Studio Mac (http://127.0.0.1:8422)
+// Sync bridge between Public GitHub Pages and Private AIKit-World-SI-Desktop (http://127.0.0.1:8422)
 
 export const DEFAULT_STUDIO_URL = "http://127.0.0.1:8422";
 

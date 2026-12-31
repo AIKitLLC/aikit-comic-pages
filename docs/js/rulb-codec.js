@@ -247,7 +247,7 @@ export class RulbRemoteReader {
   }
 
   static async open(url) {
-    // Try Range suffix request first (works on GitHub Pages, R2, S3, and AIKit Studio :8422)
+    // Try Range suffix request first (works on GitHub Pages, R2, S3, and AIKit-World-SI-Desktop :8422)
     try {
       const r1 = await fetch(url, { headers: { Range: `bytes=-${TRAILER_LEN}` } });
       if (r1.status === 206) {

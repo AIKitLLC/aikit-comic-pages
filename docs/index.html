@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>AIKit Comic Pages — RULB1 Reader, WASM Editor &amp; Studio Sync</title>
-  <meta name="description" content="Public RULB1 single-file comic reader (HTTP Range + rul-sqlite WASM), interactive 3D .pipe WASM editor, and Private AIKit Studio sync.">
+  <meta name="description" content="Public RULB1 single-file comic reader (HTTP Range + rul-sqlite WASM), interactive 3D .pipe WASM editor, and Private AIKit-World-SI-Desktop sync.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -192,9 +192,9 @@
     <section id="view-sync" role="tabpanel" aria-labelledby="tab-sync" class="panel-hidden">
       <div class="grid-2">
         <div class="card stack">
-          <h3 style="margin:0;">Kết nối Private AIKit Studio (<code>:8422</code>)</h3>
+          <h3 style="margin:0;">Kết nối Private AIKit-World-SI-Desktop (<code>:8422</code>)</h3>
           <p class="small muted" style="margin:0;">
-            Đồng bộ 2 chiều giữa máy cá nhân (<code>AIKit Studio.app</code> có Metal GPU, Active RL, Google SSO) và trang GitHub Pages công khai qua CORS + Private Network Access.
+            Đồng bộ 2 chiều giữa máy cá nhân (<code>AIKit-World-SI-Desktop.app</code> có Metal GPU, Active RL, Google SSO) và trang GitHub Pages công khai qua CORS + Private Network Access.
           </p>
           <div class="row">
             <input type="url" id="studio-url-input" value="http://127.0.0.1:8422" style="flex:1;" aria-label="Studio URL">
@@ -267,7 +267,7 @@
   <dialog id="dlg-pr-guide">
     <h3 style="margin-top:0;">Đăng truyện mới lên Public GitHub Pages</h3>
     <ol class="small" style="line-height:1.7;">
-      <li>Trong tab <strong>Sáng Tạo WASM</strong> (hoặc từ <code>AIKit Studio</code>), xuất 1 file <code>&lt;slug&gt;.rulb</code> đã xác thực SHA-256 &amp; <code>0</code> leak.</li>
+      <li>Trong tab <strong>Sáng Tạo WASM</strong> (hoặc từ <code>AIKit-World-SI-Desktop</code>), xuất 1 file <code>&lt;slug&gt;.rulb</code> đã xác thực SHA-256 &amp; <code>0</code> leak.</li>
       <li>Hoặc bấm <strong>Stage for Public Pages</strong> từ Studio để copy thẳng vào <code>docs/stories/</code> và cập nhật <code>docs/stories/catalog.json</code>.</li>
       <li>Chạy kiểm tra cục bộ: <code>rulb-story-pack verify docs/stories/&lt;slug&gt;.rulb</code>.</li>
       <li>Mở Pull Request lên <code>AIKitLLC/aikit-comic-pages</code> → GitHub Actions CI tự động kiểm định SHA-256 &amp; chống leak → Merge là tự lên sóng GitHub Pages!</li>
