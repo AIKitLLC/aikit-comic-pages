@@ -57,7 +57,8 @@ const GRAPH = {
 
 function png(rgba) {
   const raw = Buffer.alloc((W * 3 + 1) * H);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) raw[y * (W * 3 + 1) + 1 + x * 3 + c] = rgba[(y * W + x) * 4 + c];
+  // Three colours a pixel, after one filter byte a row.
+  for (let i = 0; i < W * H; i++) raw.set(rgba.subarray(i * 4, i * 4 + 3), Math.floor(i / W) + 1 + i * 3);
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8);
     out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
