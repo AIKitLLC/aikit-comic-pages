@@ -163,6 +163,45 @@
             <div class="wasm-canvas-box">
               <canvas id="ed-canvas-3d" width="384" height="288"></canvas>
             </div>
+            <div class="stack" style="gap:8px;padding-top:6px;border-top:1px solid var(--border);">
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                <strong class="small">Exploded / Cutaway Inspector</strong>
+                <span class="spacer"></span>
+                <button class="btn" id="btn-ed-load-assembly" type="button">Mẫu PC 6 phần + 3 luồng</button>
+                <button class="btn" id="btn-ed-reset-assembly" type="button">Reset Assembly</button>
+              </div>
+              <div class="row" style="flex-wrap:wrap;gap:8px;">
+                <label class="field" style="flex:1;min-width:140px;">
+                  Explode <span id="ed-explode-val">0%</span>
+                  <input type="range" id="ed-explode" min="0" max="100" value="0">
+                </label>
+                <label class="field" style="min-width:95px;">
+                  Cutaway
+                  <select id="ed-cut-axis">
+                    <option value="0">Off</option>
+                    <option value="1">X Plane</option>
+                    <option value="2">Y Plane</option>
+                    <option value="3">Z Plane</option>
+                  </select>
+                </label>
+                <label class="field" style="flex:1;min-width:110px;">
+                  Offset <span id="ed-cut-val">0.0</span>
+                  <input type="range" id="ed-cut-offset" min="-20" max="20" value="0">
+                </label>
+              </div>
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                <label class="small"><input type="checkbox" id="ed-flow-power"> Power</label>
+                <label class="small"><input type="checkbox" id="ed-flow-data"> Data</label>
+                <label class="small"><input type="checkbox" id="ed-flow-cool"> Cooling</label>
+                <span class="spacer"></span>
+                <select id="ed-theme-mode" aria-label="Material Study Lighting">
+                  <option value="scene">Scene Default</option>
+                  <option value="day">Day Study (#F3F3F7)</option>
+                  <option value="night">Night Study (#0D0C17)</option>
+                </select>
+              </div>
+              <div class="row" id="ed-parts-list" style="flex-wrap:wrap;gap:5px;"></div>
+            </div>
           </div>
 
           <div class="card stack">

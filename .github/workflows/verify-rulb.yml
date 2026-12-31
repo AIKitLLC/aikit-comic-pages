@@ -82,6 +82,13 @@ jobs:
               new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
               const prims = ex.render_pipe_3d_rgba(pDsl, dslBytes.length, w, h, 0.2, 0.1, 1.0, pOut);
               if (prims < 2) throw new Error("Expected >=2 prims, got " + prims);
+              const asmDsl = "camera((-2.5,-5.5,2), (0,0,1), fov=45)\nbox(2,1,2) | move(0,0,0) | explode(-1,0,0) | part(0) | color=#334155\nsphere(0.5) | move(0,0,1) | explode(1,0,0) | part(1) | color=#f59e0b\nflow(1, 0,0,0.4, 0,0,1.2)";
+              const asmBytes = new TextEncoder().encode(asmDsl);
+              const pAsm = allocFn(asmBytes.length);
+              new Uint8Array(ex.memory.buffer, pAsm, asmBytes.length).set(asmBytes);
+              const asmPrims = ex.render_pipe_3d_assembly_rgba(pAsm, asmBytes.length, w, h, 0.2, 0.1, 1.0, 0.7, 1, 0.5, -1, 1, 0.3, 0.0, pOut);
+              if (asmPrims !== 5) throw new Error("Expected 2+3=5 assembly prims, got " + asmPrims);
+              freeFn(pAsm, asmBytes.length);
               const fxRet = ex.apply_comic_fx_rgba(pOut, w, h, 1);
               if (fxRet !== len) throw new Error("FX failed: " + fxRet);
               const sOk = ex.score_36_quick_bps(120, 120, 6, 1, 1, 1, 1, 0);

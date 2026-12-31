@@ -121,6 +121,15 @@ export async function runRulAnalytics(reader) {
  * Renders bob-alien `.pipe` DSL directly via `comic_render.wasm` onto a <canvas>.
  */
 export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 1.0, fxStyle = 0) {
+  return renderPipe3DAssembly(canvas, pipeCode, { yaw, pitch, zoom, fxStyle });
+}
+
+/**
+ * Renders bob-alien `.pipe` DSL with optional Exploded-View (`explodeT`), CSG cutaway plane
+ * (`cutAxis`, `cutOffset`), per-part visibility (`partMask`), animated flow pulses (`flowMask`,
+ * `virtualT`), and Day/Night material-study sky blend (`themeT`, <0 keeps scene default).
+ */
+export async function renderPipe3DAssembly(canvas, pipeCode, opts = {}) {
   const ex = await ensureComicWasm();
   const w = canvas.width;
   const h = canvas.height;
@@ -130,13 +139,47 @@ export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 
   const freeFn = ex.alien_wasm_free || ex.dealloc;
   const dslPtr = dslBytes.length > 0 ? allocFn(dslBytes.length) : 0;
   const outPtr = allocFn(rgbaLen);
+  const {
+    yaw = 0,
+    pitch = 0,
+    zoom = 1.0,
+    fxStyle = 0,
+    explodeT = 0.0,
+    cutAxis = 0,
+    cutOffset = 0.0,
+    partMask = -1,
+    flowMask = 0,
+    virtualT = 0.0,
+    themeT = -1.0,
+  } = opts;
 
   const t0 = performance.now();
   try {
     if (dslPtr) {
       new Uint8Array(ex.memory.buffer, dslPtr, dslBytes.length).set(dslBytes);
     }
-    const primCount = ex.render_pipe_3d_rgba(dslPtr, dslBytes.length, w, h, yaw, pitch, zoom, outPtr);
+    const useAssembly =
+      typeof ex.render_pipe_3d_assembly_rgba === "function" &&
+      (explodeT > 0 || cutAxis > 0 || partMask !== -1 || flowMask !== 0 || themeT >= 0);
+    const primCount = useAssembly
+      ? ex.render_pipe_3d_assembly_rgba(
+          dslPtr,
+          dslBytes.length,
+          w,
+          h,
+          yaw,
+          pitch,
+          zoom,
+          explodeT,
+          cutAxis,
+          cutOffset,
+          partMask,
+          flowMask,
+          virtualT,
+          themeT,
+          outPtr
+        )
+      : ex.render_pipe_3d_rgba(dslPtr, dslBytes.length, w, h, yaw, pitch, zoom, outPtr);
     if (fxStyle > 0) {
       ex.apply_comic_fx_rgba(outPtr, w, h, fxStyle);
     }
