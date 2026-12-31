@@ -421,28 +421,52 @@ function scheduleEditorRender() {
 function renderAssemblyPartsChips() {
   const host = $("ed-parts-list");
   if (!host) return;
-  host.textContent = "";
-  for (const part of ASSEMBLY_PART_LABELS) {
-    const visible = (state.assembly.partMask & (1 << part.id)) !== 0;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = visible ? "btn primary" : "btn";
-    btn.style.padding = "3px 8px";
-    btn.style.fontSize = "0.75rem";
-    btn.title = "Click: bật/tắt · Double-click: cô lập (isolate)";
-    btn.textContent = `${part.vi} / ${part.en}`;
-    btn.addEventListener("click", () => {
-      state.assembly.partMask ^= 1 << part.id;
-      renderAssemblyPartsChips();
-      scheduleEditorRender();
-    });
-    btn.addEventListener("dblclick", () => {
-      state.assembly.partMask = 1 << part.id;
-      renderAssemblyPartsChips();
-      scheduleEditorRender();
-    });
-    host.appendChild(btn);
+  if (host.childElementCount !== ASSEMBLY_PART_LABELS.length) {
+    host.textContent = "";
+    for (const part of ASSEMBLY_PART_LABELS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.partId = String(part.id);
+      btn.style.padding = "3px 8px";
+      btn.style.fontSize = "0.75rem";
+      btn.title = "Click: bật/tắt · Double-click: cô lập (isolate)";
+      btn.textContent = `${part.vi} / ${part.en}`;
+      btn.addEventListener("click", () => {
+        state.assembly.partMask ^= 1 << part.id;
+        renderAssemblyPartsChips();
+        scheduleEditorRender();
+      });
+      btn.addEventListener("dblclick", () => {
+        state.assembly.partMask = 1 << part.id;
+        renderAssemblyPartsChips();
+        scheduleEditorRender();
+      });
+      host.appendChild(btn);
+    }
   }
+  for (const btn of host.children) {
+    const pid = Number(btn.dataset.partId);
+    const visible = (state.assembly.partMask & (1 << pid)) !== 0;
+    btn.className = visible ? "btn primary" : "btn";
+    btn.setAttribute("aria-pressed", String(visible));
+  }
+}
+
+function syncAssemblyControls() {
+  const a = state.assembly;
+  const pct = Math.round(a.explodeT * 100);
+  if ($("ed-explode")) $("ed-explode").value = String(pct);
+  if ($("ed-explode-val")) $("ed-explode-val").textContent = `${pct}%`;
+  if ($("ed-cut-axis")) $("ed-cut-axis").value = String(a.cutAxis);
+  if ($("ed-cut-offset")) $("ed-cut-offset").value = String(Math.round(a.cutOffset * 10));
+  if ($("ed-cut-val")) $("ed-cut-val").textContent = a.cutOffset.toFixed(1);
+  if ($("ed-flow-power")) $("ed-flow-power").checked = (a.flowMask & 1) !== 0;
+  if ($("ed-flow-data")) $("ed-flow-data").checked = (a.flowMask & 2) !== 0;
+  if ($("ed-flow-cool")) $("ed-flow-cool").checked = (a.flowMask & 4) !== 0;
+  if ($("ed-theme-mode")) {
+    $("ed-theme-mode").value = a.themeT < 0 ? "scene" : a.themeT < 0.5 ? "day" : "night";
+  }
+  renderAssemblyPartsChips();
 }
 
 async function runEditor3DRender() {
@@ -810,61 +834,47 @@ function bindEvents() {
   $("btn-ed-render").addEventListener("click", runEditor3DRender);
   $("ed-fx").addEventListener("change", runEditor3DRender);
   $("ed-pipe").addEventListener("input", scheduleEditorRender);
-  $("ed-explode").addEventListener("input", (e) => {
+  $("ed-explode")?.addEventListener("input", (e) => {
     const pct = Number(e.target.value || 0);
     state.assembly.explodeT = pct / 100;
-    $("ed-explode-val").textContent = `${pct}%`;
+    if ($("ed-explode-val")) $("ed-explode-val").textContent = `${pct}%`;
     scheduleEditorRender();
   });
-  $("ed-cut-axis").addEventListener("change", (e) => {
+  $("ed-cut-axis")?.addEventListener("change", (e) => {
     state.assembly.cutAxis = Number(e.target.value || 0);
     scheduleEditorRender();
   });
-  $("ed-cut-offset").addEventListener("input", (e) => {
+  $("ed-cut-offset")?.addEventListener("input", (e) => {
     const v = Number(e.target.value || 0) / 10;
     state.assembly.cutOffset = v;
-    $("ed-cut-val").textContent = v.toFixed(1);
+    if ($("ed-cut-val")) $("ed-cut-val").textContent = v.toFixed(1);
     scheduleEditorRender();
   });
   const syncFlowMask = () => {
     state.assembly.flowMask =
-      ($("ed-flow-power").checked ? 1 : 0) |
-      ($("ed-flow-data").checked ? 2 : 0) |
-      ($("ed-flow-cool").checked ? 4 : 0);
+      ($("ed-flow-power")?.checked ? 1 : 0) |
+      ($("ed-flow-data")?.checked ? 2 : 0) |
+      ($("ed-flow-cool")?.checked ? 4 : 0);
     scheduleEditorRender();
   };
-  $("ed-flow-power").addEventListener("change", syncFlowMask);
-  $("ed-flow-data").addEventListener("change", syncFlowMask);
-  $("ed-flow-cool").addEventListener("change", syncFlowMask);
-  $("ed-theme-mode").addEventListener("change", (e) => {
+  $("ed-flow-power")?.addEventListener("change", syncFlowMask);
+  $("ed-flow-data")?.addEventListener("change", syncFlowMask);
+  $("ed-flow-cool")?.addEventListener("change", syncFlowMask);
+  $("ed-theme-mode")?.addEventListener("change", (e) => {
     const m = e.target.value;
     state.assembly.themeT = m === "day" ? 0.0 : m === "night" ? 1.0 : -1.0;
     scheduleEditorRender();
   });
-  $("btn-ed-load-assembly").addEventListener("click", () => {
-    $("ed-pipe").value = DEFAULT_ASSEMBLY_PIPE;
-    $("ed-explode").value = "65";
-    $("ed-explode-val").textContent = "65%";
-    $("ed-flow-power").checked = true;
-    $("ed-flow-data").checked = true;
-    $("ed-flow-cool").checked = true;
+  $("btn-ed-load-assembly")?.addEventListener("click", () => {
+    if ($("ed-pipe")) $("ed-pipe").value = DEFAULT_ASSEMBLY_PIPE;
     state.assembly = { explodeT: 0.65, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 7, virtualT: 0.3, themeT: -1.0 };
-    renderAssemblyPartsChips();
+    syncAssemblyControls();
     runEditor3DRender();
     showToast("Đã nạp mẫu PC Exploded (6 bộ phận + 3 luồng Power/Data/Cooling)");
   });
-  $("btn-ed-reset-assembly").addEventListener("click", () => {
-    $("ed-explode").value = "0";
-    $("ed-explode-val").textContent = "0%";
-    $("ed-cut-axis").value = "0";
-    $("ed-cut-offset").value = "0";
-    $("ed-cut-val").textContent = "0.0";
-    $("ed-flow-power").checked = false;
-    $("ed-flow-data").checked = false;
-    $("ed-flow-cool").checked = false;
-    $("ed-theme-mode").value = "scene";
+  $("btn-ed-reset-assembly")?.addEventListener("click", () => {
     state.assembly = { explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 };
-    renderAssemblyPartsChips();
+    syncAssemblyControls();
     runEditor3DRender();
   });
   $("ed-preview-lang").addEventListener("change", renderEditorPreview);
