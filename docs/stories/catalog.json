@@ -52,6 +52,23 @@
       "entries": 75,
       "sha256": "157624635787fb78a76784cb7647933fcd23aeb634e5c297ed76ccd6e98b2aab",
       "cover_entry": "assets/ch03/cover.jpg"
+    },
+    {
+      "id": "lantern-bridge",
+      "title_vi": "Cầu Đèn Lồng",
+      "title_en": "The Lantern Bridge",
+      "subtitle_vi": "Truyện rẽ nhánh mẫu, hai kết thúc",
+      "subtitle_en": "A sample branching story with two endings",
+      "brand_hex": "#0F766E",
+      "chapters": 1,
+      "scenes": 13,
+      "avgScoreBps": 9250,
+      "grade": "A+",
+      "file": "stories/lantern-bridge.rulb",
+      "sizeBytes": 415757,
+      "entries": 35,
+      "sha256": "698b7ba54e5ed120bdb72a46071a2612403a86348f42cc934f8838cfa36ac7c1",
+      "cover_entry": "assets/ch01/panel_02.png"
     }
   ]
 }
