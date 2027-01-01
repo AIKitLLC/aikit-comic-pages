@@ -38,6 +38,18 @@ A single immutable `.rulb` file, wire-compatible with `rulite_store::bundle::Bun
 | `story_graph.json` | `1` (Manifest) | Optional branching story (`story.graph.v1`, see below). Without it the story is read in order |
 | `workflow/SKILL.md` | `255` (Other) | Distilled playbook so Agents can reproduce/continue the story |
 
+## Text Placement (optional, per scene)
+
+A scene in `manifest.json` can say where its words go, so they stay off the faces. Without `cap_pos` the reader keeps its default layout.
+
+| Field | Values |
+| :--- | :--- |
+| `cap_pos` | `top` or `bottom`: the narrator box. Its presence also selects the smaller text the placement was checked with |
+| `bubble_pos` | `top-left`, `top-right`, `bottom-left`, `bottom-right`: the speech bubble in picture-book mode |
+| `dlg_pos` | Same values: the bubble in dialogue-only mode |
+
+The two bubble fields apply to scenes with one line of dialogue.
+
 ## Branching Stories (`story_graph.json`)
 
 Tùy chọn. Khi có entry này, trình đọc hiện từng đoạn và cho người đọc chọn hướng đi. Khi entry sai, trình đọc báo lỗi và hiện truyện theo thứ tự.

@@ -250,6 +250,61 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+/** Where the words of a scene go. Packs without `cap_pos` keep the original layout. */
+function textPlacement(scene, isDialogueOnly) {
+  const pos = (scene.cap_pos && (isDialogueOnly ? scene.dlg_pos : scene.bubble_pos)) || "top-left";
+  const single = (scene.dialogue || []).length === 1;
+  const capLow = !isDialogueOnly && scene.cap_pos === "bottom";
+  const bubbleLow = single && pos.startsWith("bottom");
+  const bubbleRight = single && pos.endsWith("right");
+  return { capLow, bubbleLow, bubbleRight, sfxHigh: capLow, sfxLeft: bubbleRight && (capLow || bubbleLow) };
+}
+
+/** The pointed end of a speech bubble. */
+function drawBubbleTail(ctx, bx, bottom, width, alignRight) {
+  const tx = alignRight ? bx + width - 48 : bx + 38;
+  ctx.beginPath();
+  ctx.moveTo(tx, bottom - 1);
+  ctx.lineTo(tx + (alignRight ? 18 : -10), bottom + 16);
+  ctx.lineTo(tx + (alignRight ? -2 : 16), bottom - 1);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(tx + (alignRight ? -1 : 1), bottom - 1.5);
+  ctx.lineTo(tx + (alignRight ? -1 : 15), bottom - 1.5);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.98)";
+  ctx.stroke();
+}
+
+function drawSfxBadge(ctx, w, h, pad, scene, langMode, place) {
+  // SFX badge, bottom-right unless the words are there
+  const sfx = langMode === "en" ? scene.sfx_en || scene.sfx_vi : scene.sfx_vi || scene.sfx_en;
+  if (sfx) {
+    ctx.save();
+    ctx.font = `900 italic ${Math.round(w * 0.028)}px system-ui, sans-serif`;
+    const sw = ctx.measureText(sfx).width + pad * 1.4;
+    const sh = Math.round(w * 0.045);
+    const sx = place.sfxLeft ? pad : w - sw - pad;
+    const sy = place.sfxHigh ? pad : h - sh - pad;
+    ctx.translate(sx + sw / 2, sy + sh / 2);
+    ctx.rotate(-0.06);
+    roundRect(ctx, -sw / 2, -sh / 2, sw, sh, 8);
+    ctx.fillStyle = "#b45309";
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#fde68a";
+    ctx.stroke();
+    ctx.fillStyle = "#fff8eb";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sfx, 0, 1);
+    ctx.restore();
+  }
+}
+
 export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", styleMode = "picture_book") {
   const w = canvas.width || 960;
   const h = canvas.height || 720;
@@ -272,14 +327,19 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
   if (langMode === "art") return;
 
   const isDialogueOnly = styleMode === "comic_dialogue";
-  const pad = Math.round(w * 0.022);
+  // Scenes laid out by hand were checked with smaller words; larger ones would reach the faces.
+  const k = scene.cap_pos ? 0.82 : 1;
+  const px = (share) => Math.round(w * share * k);
+  const pad = px(0.022);
   let nextTop = pad * 1.1;
+  let bottomEdge = h - pad;
+  const place = textPlacement(scene, isDialogueOnly);
 
   const showVi = langMode === "bi" || langMode === "vi";
   const showEn = langMode === "bi" || langMode === "en";
-  const lineHTitle = Math.round(w * 0.021);
-  const lineHVi = Math.round(w * 0.026);
-  const lineHEn = Math.round(w * 0.02);
+  const lineHTitle = px(0.021);
+  const lineHVi = px(0.026);
+  const lineHEn = px(0.02);
 
   // Dynamic caption banner (Picture Book / Narrator mode ONLY; skipped in Comic Dialogue-Only mode)
   if (!isDialogueOnly) {
@@ -291,11 +351,11 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
     const capEn = showEn ? scene.narrator_en || "" : "";
 
     const innerW = w - pad * 4;
-    ctx.font = `700 ${Math.round(w * 0.014)}px system-ui, sans-serif`;
+    ctx.font = `700 ${px(0.014)}px system-ui, sans-serif`;
     const titleLines = titleText ? 1 : 0;
-    ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+    ctx.font = `600 ${px(0.019)}px system-ui, sans-serif`;
     const viLines = wrapText(ctx, capVi, innerW);
-    ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+    ctx.font = `italic 500 ${px(0.0145)}px system-ui, sans-serif`;
     const enLines = wrapText(ctx, capEn, innerW);
 
     const capH =
@@ -307,22 +367,23 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
 
     if (titleLines || viLines.length || enLines.length) {
       ctx.save();
-      roundRect(ctx, pad, pad, w - pad * 2, capH, 10);
+      const capY = place.capLow ? h - pad - capH : pad;
+      roundRect(ctx, pad, capY, w - pad * 2, capH, 10);
       ctx.fillStyle = "rgba(250, 244, 228, 0.94)";
       ctx.fill();
       ctx.lineWidth = 2.5;
       ctx.strokeStyle = "#1f1b16";
       ctx.stroke();
 
-      let cy = pad + pad * 0.85;
+      let cy = capY + pad * 0.85;
       if (titleLines) {
-        ctx.font = `800 ${Math.round(w * 0.0135)}px system-ui, sans-serif`;
+        ctx.font = `800 ${px(0.0135)}px system-ui, sans-serif`;
         ctx.fillStyle = "#b45309";
         ctx.fillText(`CẢNH ${scene.id ?? ""} · ${titleText}`.toUpperCase(), pad * 2, cy);
         cy += lineHTitle;
       }
       if (viLines.length) {
-        ctx.font = `600 ${Math.round(w * 0.019)}px system-ui, sans-serif`;
+        ctx.font = `600 ${px(0.019)}px system-ui, sans-serif`;
         ctx.fillStyle = "#181410";
         for (const ln of viLines) {
           ctx.fillText(ln, pad * 2, cy);
@@ -330,7 +391,7 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
         }
       }
       if (enLines.length) {
-        ctx.font = `italic 500 ${Math.round(w * 0.0145)}px system-ui, sans-serif`;
+        ctx.font = `italic 500 ${px(0.0145)}px system-ui, sans-serif`;
         ctx.fillStyle = "#4b4238";
         for (const ln of enLines) {
           ctx.fillText(ln, pad * 2, cy);
@@ -338,7 +399,8 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
         }
       }
       ctx.restore();
-      nextTop = pad + capH + Math.round(h * 0.018);
+      if (place.capLow) bottomEdge = capY - Math.round(h * 0.018);
+      else nextTop = pad + capH + Math.round(h * 0.018);
     }
   }
 
@@ -355,16 +417,16 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
         : dlg.speaker_vi || dlg.speaker_en || "";
     const dVi = showVi ? dlg.line_vi || "" : "";
     const dEn = showEn ? dlg.line_en || "" : "";
-    const maxBW = Math.round(w * (isDialogueOnly ? 0.50 : 0.48));
-    ctx.font = `700 ${Math.round(w * 0.018)}px system-ui, sans-serif`;
+    const maxBW = Math.round(w * (isDialogueOnly ? 0.50 : 0.48) * k);
+    ctx.font = `700 ${px(0.018)}px system-ui, sans-serif`;
     const dvLines = wrapText(ctx, dVi, maxBW - pad * 1.4);
-    ctx.font = `italic 500 ${Math.round(w * 0.013)}px system-ui, sans-serif`;
+    ctx.font = `italic 500 ${px(0.013)}px system-ui, sans-serif`;
     const deLines = wrapText(ctx, dEn, maxBW - pad * 1.4);
 
-    const bh = pad * 1.15 + (spk ? lineHTitle : 0) + dvLines.length * (w * 0.024) + deLines.length * (w * 0.018);
-    const alignRight = isDialogueOnly && di % 2 === 1;
+    const bh = pad * 1.15 + (spk ? lineHTitle : 0) + dvLines.length * (w * 0.024 * k) + deLines.length * (w * 0.018 * k);
+    const alignRight = place.bubbleRight || (isDialogueOnly && di % 2 === 1);
     const bx = alignRight ? w - maxBW - pad * 1.2 : pad * 1.2;
-    const by = Math.min(curY, h - bh - pad);
+    const by = place.bubbleLow ? bottomEdge - bh - (isDialogueOnly ? 16 : 0) : Math.min(curY, h - bh - pad);
 
     ctx.save();
     roundRect(ctx, bx, by, maxBW, bh, isDialogueOnly ? 20 : 14);
@@ -374,68 +436,30 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
     ctx.strokeStyle = "#181410";
     ctx.stroke();
 
-    if (isDialogueOnly) {
-      const tx = alignRight ? bx + maxBW - 48 : bx + 38;
-      ctx.beginPath();
-      ctx.moveTo(tx, by + bh - 1);
-      ctx.lineTo(tx + (alignRight ? 18 : -10), by + bh + 16);
-      ctx.lineTo(tx + (alignRight ? -2 : 16), by + bh - 1);
-      ctx.closePath();
-      ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(tx + (alignRight ? -1 : 1), by + bh - 1.5);
-      ctx.lineTo(tx + (alignRight ? -1 : 15), by + bh - 1.5);
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.98)";
-      ctx.stroke();
-    }
+    if (isDialogueOnly) drawBubbleTail(ctx, bx, by + bh, maxBW, alignRight);
 
     let ty = by + pad * 0.85;
     if (spk) {
-      ctx.font = `800 ${Math.round(w * 0.0125)}px system-ui, sans-serif`;
+      ctx.font = `800 ${px(0.0125)}px system-ui, sans-serif`;
       ctx.fillStyle = "#0f766e";
       ctx.fillText(spk.toUpperCase(), bx + pad * 0.7, ty);
       ty += lineHTitle * 0.92;
     }
-    ctx.font = `700 ${Math.round(w * 0.0175)}px system-ui, sans-serif`;
+    ctx.font = `700 ${px(0.0175)}px system-ui, sans-serif`;
     ctx.fillStyle = "#14110f";
     for (const ln of dvLines) {
       ctx.fillText(ln, bx + pad * 0.7, ty);
-      ty += w * 0.024;
+      ty += w * 0.024 * k;
     }
-    ctx.font = `italic 500 ${Math.round(w * 0.013)}px system-ui, sans-serif`;
+    ctx.font = `italic 500 ${px(0.013)}px system-ui, sans-serif`;
     ctx.fillStyle = "#4d463e";
     for (const ln of deLines) {
       ctx.fillText(ln, bx + pad * 0.7, ty);
-      ty += w * 0.018;
+      ty += w * 0.018 * k;
     }
     ctx.restore();
     curY = by + bh + Math.round(h * 0.028);
   }
 
-  // SFX badge bottom-right
-  const sfx = langMode === "en" ? scene.sfx_en || scene.sfx_vi : scene.sfx_vi || scene.sfx_en;
-  if (sfx) {
-    ctx.save();
-    ctx.font = `900 italic ${Math.round(w * 0.028)}px system-ui, sans-serif`;
-    const sw = ctx.measureText(sfx).width + pad * 1.4;
-    const sh = Math.round(w * 0.045);
-    const sx = w - sw - pad;
-    const sy = h - sh - pad;
-    ctx.translate(sx + sw / 2, sy + sh / 2);
-    ctx.rotate(-0.06);
-    roundRect(ctx, -sw / 2, -sh / 2, sw, sh, 8);
-    ctx.fillStyle = "#b45309";
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#fde68a";
-    ctx.stroke();
-    ctx.fillStyle = "#fff8eb";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(sfx, 0, 1);
-    ctx.restore();
-  }
+  drawSfxBadge(ctx, w, h, pad, scene, langMode, place);
 }

@@ -2,6 +2,10 @@
 ;;; Replaces scripts/pack_tay_du_ky.py with 100% Pure Alien (.aln).
 ;;; Uses $HOME dynamically (zero hardcoded user paths), macOS `sips` for JPEG scaling,
 ;;; `strbuf-push-f64!` for IEEE-754 LE `.col` columns, and `./build/rulb-story-pack`.
+;;; Usage: alien-run scripts/pack_tay_du_ky.aln
+;;;          packs Ch.1-11 into docs/stories and updates the public catalog.
+;;;        alien-run scripts/pack_tay_du_ky.aln <from> <to> <out.rulb>
+;;;          packs Ch.<from>-<to> into that one file; docs/stories and the catalog stay as they are.
 
 (import sh :as sh)
 (import json :as json)
@@ -189,6 +193,15 @@
                      ",\"line_en\":" (jq le) "}")))
       (build-dlgs-json dlgs (fx+ i 1) n (cons obj acc)))))
 
+;; Where the words go on this picture. Only scenes laid out by hand have "cap_pos".
+(def- placement-json ((scene any) (dlgs any)) -> str
+  (let ((cap (jget-str scene "cap_pos" "")))
+    (if (fx= (len cap) 0)
+      ""
+      (cat ",\"cap_pos\":" (jq cap)
+           ",\"bubble_pos\":" (jq (if (and (vecp dlgs) (fx> (len dlgs) 0)) (jget-str (at dlgs 0) "bubble_pos" "") ""))
+           ",\"dlg_pos\":" (jq (jget-str scene "dlg_pos" ""))))))
+
 (def- build-scenes-json ((scenes any) (i i64) (n i64) (ch-dir str) (ch-tag str) (stage str) (home str) (acc (list str))) -> (list str) (!fs-ro !fs !exec !try)
   (if (fx>= i n)
     (rev-str acc nil)
@@ -227,6 +240,7 @@
                      ",\"asset_entry\":" (jq panel-entry)
                      ",\"render3d_entry\":" (jq r3d-entry)
                      ",\"pipe_entry\":" (jq pipe-entry)
+                     (placement-json s dlgs)
                      "}")))
       (build-scenes-json scenes (fx+ i 1) n ch-dir ch-tag stage home (cons obj acc)))))
 
@@ -293,7 +307,7 @@
                         ",\"avg_score_after_bps\":" (round1-str avg-a)
                         ",\"grade_s_count\":" (str s-cnt)
                         ",\"format_count\":" (str n-it)
-                        ",\"bob3d_retries\":" (str (bob-retries-for ch))
+                        ",\"bob3d_retries\":" (if (fx> ch 11) "\"—\"" (str (bob-retries-for ch)))
                         ",\"scenes\":[" (join-str scene-objs ",") "]"
                         "}")))
       (process-chapters (fx+ ch 1) max-ch scratch stage home
@@ -363,7 +377,121 @@
        "\"invariants\":[\"Silver-white Eastern dragon prince transformed into pure white steed with golden bridle\"]}"
        "]"))
 
-(def xa-cli-main () -> i64 (!io !fs-ro !fs !exec !try)
+(def- parse-int-loop ((s str) (i i64) (n i64) (acc i64)) -> i64
+  (if (fx>= i n)
+    acc
+    (let ((b (byte s i)))
+      (if (and (fx>= b 48) (fx<= b 57))
+        (parse-int-loop s (fx+ i 1) n (fx+ (fx* acc 10) (fx- b 48)))
+        -1))))
+
+(def- parse-int ((s str)) -> i64
+  (if (or (fx= (len s) 0) (fx> (len s) 4)) -1 (parse-int-loop s 0 (len s) 0)))
+
+(def- after-colon-loop ((s str) (i i64) (n i64)) -> str
+  (cond
+    ((fx>= (fx+ i 1) n) s)
+    ((and (fx= (byte s i) 58) (fx= (byte s (fx+ i 1)) 32)) (sub s (fx+ i 2) n))
+    (t (after-colon-loop s (fx+ i 1) n))))
+
+(def- chapter-name ((scratch str) (ch i64) (key str)) -> str (!fs-ro !try)
+  (let ((t0 (jget-str (parse-json-file (cat scratch "/tay-du-ky-ch" (str ch) "-mcp/storyboard/storyboard.json")) key "")))
+    (after-colon-loop t0 0 (len t0))))
+
+(def- range-skill-md ((a i64) (b i64) (scenes i64)) -> str
+  (cat "# Tây Du Ký Ch." (str a) "–" (str b) " — how this pack was made\n\n"
+       "- " (str scenes) " bilingual scenes (Vietnamese and English), one storyboard per chapter.\n"
+       "- 3D blocking: one `bob-alien` `.pipe` file per scene, in `scenes_3d/`.\n"
+       "- Pictures: FLUX.2 klein, drawn on the author's Mac, several versions per scene, chosen by hand.\n"
+       "  It is reliable with at most two named characters per picture, so some pictures show fewer characters than the script.\n"
+       "- Text placement: `cap_pos`, `bubble_pos` and `dlg_pos` in each scene keep the words off the faces.\n"
+       "- Scores are for the five social posts of each chapter, on 36 axes. They do not judge the pictures.\n"))
+
+(def- range-sheet ((id str) (vi str) (en str) (look str)) -> str
+  (cat "{\"id\":" (jq id) ",\"name_vi\":" (jq vi) ",\"name_en\":" (jq en)
+       ",\"sheet\":" (jq (cat "assets/characters/" id ".jpg"))
+       ",\"invariants\":[" (jq look) "]}"))
+
+(def- range-characters-json () -> str
+  (cat "["
+       (join-str
+         (list
+           (range-sheet "wukong" "Tôn Ngộ Không" "Sun Wukong" "Golden fur, golden fillet, yellow tunic, tiger-skin kilt")
+           (range-sheet "tang" "Đường Tam Tạng" "Tang Sanzang" "Shaved head, crimson-and-gold brocade kasaya")
+           (range-sheet "bajie" "Trư Bát Giới" "Zhu Bajie" "Boar head, dark robe, nine-toothed rake")
+           (range-sheet "sha" "Sa Ngộ Tịnh" "Sha Wujing" "Blue skin, red beard, skull necklace")
+           (range-sheet "guanyin" "Quan Âm Bồ Tát" "Bodhisattva Guanyin" "White silk robes and halo"))
+         ",")
+       "]"))
+
+(def- copy-sheets ((ids (list str)) (refs str) (stage str)) -> bool (!fs !exec)
+  (if (null ids)
+    t
+    (if (convert-image (cat refs "/" (car ids) ".png") (cat stage "/assets/characters/" (car ids) ".jpg") 900 76)
+      (copy-sheets (cdr ids) refs stage)
+      nil)))
+
+(def- range-manifest ((a i64) (b i64) (scratch str) (pr any)) -> str (!fs-ro !try)
+  (let ((span (cat (str a) "–" (str b))))
+    (cat "{\"schema\":\"aikit.rulb.story/v1\""
+         ",\"id\":" (jq (cat "tay-du-ky-ch" (str a) "-" (str b)))
+         ",\"title_vi\":" (jq (cat "Tây Du Ký — Chương " span))
+         ",\"title_en\":" (jq (cat "Journey to the West — Chapters " span))
+         ",\"subtitle_vi\":" (jq (cat "Từ " (chapter-name scratch a "title_vi") " đến " (chapter-name scratch b "title_vi")))
+         ",\"subtitle_en\":" (jq (cat "From " (chapter-name scratch a "title_en") " to " (chapter-name scratch b "title_en")))
+         ",\"author\":\"AIKit Comic Pipeline (bob-alien · FLUX.2 klein)\""
+         ",\"brand_hex\":\"#1D4ED8\""
+         ",\"license\":\"CC-BY-4.0 (classic public-domain story adaptation)\""
+         ",\"character_sheet_entry\":\"assets/characters/wukong.jpg\""
+         ",\"characters\":" (range-characters-json)
+         ",\"pipeline\":{\"art\":{\"model\":\"FLUX.2 klein\",\"where\":\"local\"},\"scorer\":{\"axes\":36}}"
+         ",\"workflow_entry\":\"workflow/SKILL.md\""
+         ",\"tables\":{\"chapters\":[\"tables/chapters_id.col\",\"tables/chapters_avg_bps.col\",\"tables/chapters_scene_count.col\"],\"scores\":[\"tables/scores_chapter.col\",\"tables/scores_format_id.col\",\"tables/scores_before_bps.col\",\"tables/scores_after_bps.col\"]}"
+         ",\"scores_36\":[" (join-str (at pr 7) ",") "]"
+         ",\"rl_trajectories\":[]"
+         ",\"chapters\":[" (join-str (at pr 8) ",") "]}")))
+
+(def- write-range-tables ((stage str) (pr any)) -> bool (!fs !try)
+  (and (write-f64-col (cat stage "/tables/chapters_id.col") (at pr 0))
+       (write-f64-col (cat stage "/tables/chapters_avg_bps.col") (at pr 1))
+       (write-f64-col (cat stage "/tables/chapters_scene_count.col") (at pr 2))
+       (write-f64-col (cat stage "/tables/scores_chapter.col") (at pr 3))
+       (write-f64-col (cat stage "/tables/scores_format_id.col") (at pr 4))
+       (write-f64-col (cat stage "/tables/scores_before_bps.col") (at pr 5))
+       (write-f64-col (cat stage "/tables/scores_after_bps.col") (at pr 6))))
+
+(def- pack-range ((a i64) (b i64) (out str) (home str) (packer str)) -> i64 (!io !fs-ro !fs !exec !try)
+  (let* ((scratch (cat home "/.gemini/antigravity/scratch"))
+         (stage (sh/mktemp-dir "rulb_tdk_range_"))
+         (sheets (copy-sheets (list "wukong" "tang" "bajie" "sha" "guanyin")
+                              (cat scratch "/tay-du-ky-ch12-49-production/refs") stage))
+         (pr (process-chapters a b scratch stage home nil nil nil nil nil nil nil nil nil 0))
+         (_mk (sh/mkdir-p (cat stage "/workflow")))
+         (ok (and sheets
+                  (write-range-tables stage pr)
+                  (sh/write-atomic (cat stage "/workflow/SKILL.md") (range-skill-md a b (at pr 9)) 420)
+                  (sh/write-atomic (cat stage "/manifest.json") (range-manifest a b scratch pr) 420)))
+         (pk (if ok
+               (sh/exec-cmd (list packer "pack" "--manifest" (cat stage "/manifest.json") "--assets-dir" stage "--out" out) nil)
+               (vec 1 "" "could not prepare the files")))
+         (_rm (sh/rm-rf stage)))
+    (if (fx= (at pk 0) 0)
+      (progn (print (cat "PACKED_CH" (str a) "_" (str b) ": " (at pk 1))) 0)
+      (progn (print (cat "ERROR: pack failed: " (at pk 1) " " (at pk 2))) 1))))
+
+(def- pack-range-args ((args (list str))) -> i64 (!io !fs-ro !fs !exec !try)
+  (let* ((home (sh/getenv-or "HOME" ""))
+         (packer (cat (find-repo-root) "/build/rulb-story-pack"))
+         (three (and (not (null (cdr args))) (not (null (cdr (cdr args))))))
+         (a (parse-int (car args)))
+         (b (if three (parse-int (car (cdr args))) -1)))
+    (cond
+      ((or (fx< a 12) (fx< b a)) (progn (print "Usage: pack_tay_du_ky.aln <from> <to> <out.rulb>, chapters 12 and later") 2))
+      ((fx= (len home) 0) (progn (print "ERROR: HOME is empty") 1))
+      ((not (sh/exists-p packer)) (progn (print (cat "ERROR: packer not found at " packer)) 1))
+      (t (pack-range a b (car (cdr (cdr args))) home packer)))))
+
+(def- pack-first-eleven () -> i64 (!io !fs-ro !fs !exec !try)
   (let* ((home (sh/getenv-or "HOME" ""))
          (repo (find-repo-root))
          (scratch (cat home "/.gemini/antigravity/scratch"))
@@ -472,3 +600,7 @@
              (print (cat "PACKED_PURE_ALIEN_CH1_11: " (at pk 1)))
              (print (cat "CATALOG_UPDATED: " cat-path))
              0)))))))
+
+(def xa-cli-main () -> i64 (!io !fs-ro !fs !exec !try)
+  (let ((args (cdr (sys-argv))))
+    (if (null args) (pack-first-eleven) (pack-range-args args))))
