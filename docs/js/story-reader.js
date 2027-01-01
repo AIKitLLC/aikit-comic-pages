@@ -47,7 +47,7 @@ export function createStoryReader({ graph, manifest, slug, indexSha, page }) {
     const whyId = `story-why-${i}`;
     return el("div", { class: "story-choice" },
       // aria-disabled keeps a locked choice reachable, so its reason can be read out.
-      el("button", { type: "button", class: "btn primary", "aria-disabled": !open && "true", "aria-describedby": !open && whyId, click: () => open && pick(choice) }, words(choice.text)),
+      el("button", { type: "button", class: "btn primary", "aria-disabled": !open && "true", "aria-describedby": !open && whyId, click: () => open && pick(choice) }, words(choice.text) || say("Đi tiếp", "Go on")),
       !open && el("span", { class: "small muted", id: whyId }, `${say("Chưa mở. Cần", "Locked. Needs")}: ${why}`));
   }
 

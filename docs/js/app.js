@@ -161,15 +161,28 @@ function updateRangeMetrics() {
 }
 
 // ---------------- Bundle Open & Render ----------------
+let opening = 0;
+
+/** Opens what the user asked for last; a slower, earlier request is dropped. */
+async function openLatest(load) {
+  const mine = ++opening;
+  let reader;
+  try { reader = await load(); } catch (err) { if (mine === opening) throw err; return; }
+  if (mine === opening) await openBundleReader(reader);
+}
+
 async function openBundleReader(reader) {
+  const replaced = () => state.reader !== reader;
   state.reader = reader;
   setPill("rulb", "ok", `RULB1: ${reader.entries.size} entries`);
   updateRangeMetrics();
 
   const manifest = await reader.readJSON("manifest.json");
+  if (replaced()) return;
   state.manifest = manifest;
   state.activeChapter = manifest.chapters?.[0]?.number ?? 1;
   const storyFault = await openStory(reader, manifest);
+  if (replaced()) return;
 
   // Populate editor scene selector
   const edSel = $("ed-load-scene");
@@ -186,6 +199,7 @@ async function openBundleReader(reader) {
   // Run real rul-sqlite WASM analytics on `.col` tables
   try {
     const stats = await runRulAnalytics(reader);
+    if (replaced()) return;
     $("m-avg-bps").textContent = `${stats.overallAvgBps} bps`;
     $("m-grade-s").textContent = `${stats.gradeSFormats}/${stats.totalFormatRows} hạng S (Ch.3: ${manifest.pipeline?.scorer?.ch3_avg_bps ?? "—"})`;
     $("m-scenes").textContent = `${stats.totalScenes} / ${stats.chapterCount} ch`;
@@ -200,6 +214,7 @@ async function openBundleReader(reader) {
 
   renderChapterHero();
   await renderScenes();
+  if (replaced()) return;
   renderInspector();
   if (storyFault) showToast(storyFault, true);
   else showToast(`Đã mở ${manifest.title_vi} (${reader.entries.size} entries đã xác thực SHA-256)`);
@@ -217,7 +232,7 @@ async function openStory(reader, manifest) {
   state.spoilersOk = false;
   try {
     const graph = await loadGraph(reader);
-    if (graph) {
+    if (graph && state.reader === reader) {
       state.story = createStoryReader({
         graph, manifest, slug: String(manifest.id || reader.sourceLabel), indexSha: reader.indexShaHex,
         page: {
@@ -421,21 +436,29 @@ async function loadCatalog() {
     const directUrl = params.get("bundle");
     const storyId = params.get("story");
     if (directUrl) {
-      const reader = await RulbRemoteReader.open(directUrl);
-      await openBundleReader(reader);
+      await openLatest(() => RulbRemoteReader.open(directUrl));
       return;
     }
     const target =
       (cat.stories || []).find((s) => s.id === storyId) || (cat.stories || [])[0];
     if (target) {
       sel.value = target.file;
-      const reader = await RulbRemoteReader.open(target.file);
-      await openBundleReader(reader);
+      await openLatest(() => RulbRemoteReader.open(target.file));
     }
   } catch (err) {
     setPill("rulb", "err", "Catalog lỗi");
     showToast(`Không tải được catalog: ${err.message}`, true);
   }
+}
+
+/** Keeps the chosen story in the address, so a reload or a shared link opens it again. */
+function showStoryInAddress(file) {
+  const story = state.catalog?.stories?.find((s) => s.file === file);
+  if (!story) return;
+  const url = new URL(location.href);
+  url.searchParams.delete("bundle");
+  url.searchParams.set("story", story.id);
+  history.replaceState(history.state, "", url);
 }
 
 // ---------------- Inspector ----------------
@@ -788,8 +811,7 @@ async function refreshStudioStories() {
       btnPull.textContent = "Kéo về Reader";
       btnPull.addEventListener("click", async () => {
         try {
-          const r = await RulbRemoteReader.open(state.studio.bundleUrl(st.slug));
-          await openBundleReader(r);
+          await openLatest(() => RulbRemoteReader.open(state.studio.bundleUrl(st.slug)));
           switchTab("reader");
           logSync(`Pulled ${st.slug} via HTTP Range from Studio`);
         } catch (err) {
@@ -829,8 +851,8 @@ function bindEvents() {
   $("story-select").addEventListener("change", async (e) => {
     if (!e.target.value) return;
     try {
-      const reader = await RulbRemoteReader.open(e.target.value);
-      await openBundleReader(reader);
+      showStoryInAddress(e.target.value);
+      await openLatest(() => RulbRemoteReader.open(e.target.value));
     } catch (err) {
       showToast(`Lỗi mở story: ${err.message}`, true);
     }
@@ -866,9 +888,7 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const reader = await RulbBufferReader.open(bytes, file.name);
-      await openBundleReader(reader);
+      await openLatest(async () => RulbBufferReader.open(new Uint8Array(await file.arrayBuffer()), file.name));
     } catch (err) {
       showToast(`File .rulb không hợp lệ: ${err.message}`, true);
     }
@@ -884,9 +904,7 @@ function bindEvents() {
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const reader = await RulbBufferReader.open(bytes, file.name);
-      await openBundleReader(reader);
+      await openLatest(async () => RulbBufferReader.open(new Uint8Array(await file.arrayBuffer()), file.name));
     } catch (err) {
       showToast(`Lỗi đọc .rulb: ${err.message}`, true);
     }
