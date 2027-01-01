@@ -163,12 +163,14 @@ function updateRangeMetrics() {
 // ---------------- Bundle Open & Render ----------------
 let opening = 0;
 
-/** Opens what the user asked for last; a slower, earlier request is dropped. */
+/** Opens what the user asked for last; a slower, earlier request is dropped. True when this one was opened. */
 async function openLatest(load) {
   const mine = ++opening;
   let reader;
-  try { reader = await load(); } catch (err) { if (mine === opening) throw err; return; }
-  if (mine === opening) await openBundleReader(reader);
+  try { reader = await load(); } catch (err) { if (mine === opening) throw err; return false; }
+  if (mine !== opening) return false;
+  await openBundleReader(reader);
+  return mine === opening;
 }
 
 async function openBundleReader(reader) {
@@ -849,10 +851,10 @@ function bindEvents() {
   }
 
   $("story-select").addEventListener("change", async (e) => {
-    if (!e.target.value) return;
+    const file = e.target.value;
+    if (!file) return;
     try {
-      showStoryInAddress(e.target.value);
-      await openLatest(() => RulbRemoteReader.open(e.target.value));
+      if (await openLatest(() => RulbRemoteReader.open(file))) showStoryInAddress(file);
     } catch (err) {
       showToast(`Lỗi mở story: ${err.message}`, true);
     }
