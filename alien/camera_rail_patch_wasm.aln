@@ -1,0 +1,91 @@
+;;; alien/camera_rail_patch_wasm.aln -- Dedicated lazy-loaded 0-import WASM leaf module
+;;; Wraps Pure-Alien camera_rail_leaf.aln (#1) and circle_patch_leaf.aln (#2/#12).
+;;; Target budget: 0 imports, < 32 KB (keeps docs/wasm/comic_render.wasm untouched at 62,036 B).
+
+(import camera_rail_leaf :as cr)
+(import circle_patch_leaf :as cp)
+
+(def camera-rail-patch-abi-version () -> i64 1)
+
+(def cr-eval-catmull-rom-f64 ((p0 f64) (p1 f64) (p2 f64) (p3 f64) (u f64)) -> f64
+  (cr/cr-catmull-rom p0 p1 p2 p3 u))
+
+(def cr-eval-pose-channel-f64 ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+                               (t-ms i64) (t0-ms i64) (t1-ms i64)
+                               (ease-mode i64) (kind i64)) -> f64
+  (cr/cr-eval-pose-channel p0 p1 p2 p3 t-ms t0-ms t1-ms ease-mode kind))
+
+(def cr-eval-channel-x100 ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+                           (t-ms i64) (t0-ms i64) (t1-ms i64)
+                           (ease-mode i64) (kind i64)) -> i64
+  (cr/cr-eval-channel-x100 p0 p1 p2 p3 t-ms t0-ms t1-ms ease-mode kind))
+
+(def cr-eval-progress-bps ((t-ms i64) (t0-ms i64) (t1-ms i64) (ease-mode i64)) -> i64
+  (cr/cr-eval-progress-bps t-ms t0-ms t1-ms ease-mode))
+
+(def cp-validate-pin-bps ((u-bps i64) (v-bps i64) (r-bps i64) (frame-ms i64) (max-ms i64)) -> i64
+  (cp/cp-valid-pin-bps u-bps v-bps r-bps frame-ms max-ms))
+
+(def cp-validate-pin-f64 ((u f64) (v f64) (r f64) (frame-ms i64) (max-ms i64)) -> i64
+  (cp/cp-validate-pin-f64 u v r frame-ms max-ms))
+
+(def cp-overlap-guard ((u1 i64) (v1 i64) (r1 i64) (t1-ms i64)
+                       (u2 i64) (v2 i64) (r2 i64) (t2-ms i64)
+                       (min-gap-ms i64)) -> i64
+  (cp/cp-overlap-guard u1 v1 r1 t1-ms u2 v2 r2 t2-ms min-gap-ms))
+
+(def cp-emit-patch-json-into ((part-id i64) (u-bps i64) (v-bps i64) (r-bps i64)
+                              (frame-ms i64) (max-ms i64)
+                              (yaw-x100 i64) (pitch-x100 i64)
+                              (zoom-x100 i64) (fov-x100 i64)
+                              (vi-ptr int) (vi-len i64)
+                              (en-ptr int) (en-len i64)
+                              (out-ptr int) (out-cap i64)) -> i64 !ffi
+  (cond
+    ((or (ffi-ptr-null? out-ptr) (fx<= out-cap 0)) -1)
+    ((or (fx< vi-len 0) (fx> vi-len 4096) (fx< en-len 0) (fx> en-len 4096)) -2)
+    (t
+     (let* ((note-vi (if (or (fx= vi-len 0) (ffi-ptr-null? vi-ptr))
+                       ""
+                       (ffi-read-str vi-ptr vi-len)))
+            (note-en (if (or (fx= en-len 0) (ffi-ptr-null? en-ptr))
+                       ""
+                       (ffi-read-str en-ptr en-len)))
+            (json (cp/cp-emit-patch-json part-id u-bps v-bps r-bps frame-ms max-ms
+                                         yaw-x100 pitch-x100 zoom-x100 fov-x100
+                                         note-vi note-en))
+            (n (len json)))
+       (if (fx> n out-cap)
+         -3
+         (let ((_ (ffi-write-bytes out-ptr n json)))
+           n))))))
+
+(export-c "camera_rail_patch_abi_version" camera-rail-patch-abi-version () -> i32 :on-error -1)
+(export-c "cr_eval_catmull_rom_f64" cr-eval-catmull-rom-f64
+          ((p0 f64) (p1 f64) (p2 f64) (p3 f64) (u f64)) -> f64)
+(export-c "cr_eval_pose_channel_f64" cr-eval-pose-channel-f64
+          ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+           (t-ms i32) (t0-ms i32) (t1-ms i32)
+           (ease-mode i32) (kind i32)) -> f64)
+(export-c "cr_eval_channel_x100" cr-eval-channel-x100
+          ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+           (t-ms i32) (t0-ms i32) (t1-ms i32)
+           (ease-mode i32) (kind i32)) -> i32 :on-error -999999)
+(export-c "cr_eval_progress_bps" cr-eval-progress-bps
+          ((t-ms i32) (t0-ms i32) (t1-ms i32) (ease-mode i32)) -> i32 :on-error -1)
+(export-c "cp_validate_pin_bps" cp-validate-pin-bps
+          ((u-bps i32) (v-bps i32) (r-bps i32) (frame-ms i32) (max-ms i32)) -> i32 :on-error -1)
+(export-c "cp_validate_pin_f64" cp-validate-pin-f64
+          ((u f64) (v f64) (r f64) (frame-ms i32) (max-ms i32)) -> i32 :on-error -1)
+(export-c "cp_overlap_guard" cp-overlap-guard
+          ((u1 i32) (v1 i32) (r1 i32) (t1-ms i32)
+           (u2 i32) (v2 i32) (r2 i32) (t2-ms i32)
+           (min-gap-ms i32)) -> i32 :on-error -1)
+(export-c "cp_emit_patch_json_into" cp-emit-patch-json-into
+          ((part-id i32) (u-bps i32) (v-bps i32) (r-bps i32)
+           (frame-ms i32) (max-ms i32)
+           (yaw-x100 i32) (pitch-x100 i32)
+           (zoom-x100 i32) (fov-x100 i32)
+           (vi-ptr c-ptr) (vi-len i32)
+           (en-ptr c-ptr) (en-len i32)
+           (out-ptr c-ptr) (out-cap i32)) -> i32 :on-error -1)

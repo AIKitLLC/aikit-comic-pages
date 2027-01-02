@@ -9,6 +9,8 @@ let comicWasmPromise = null;
 let comicExports = null;
 let skel2dPacingPromise = null;
 let skel2dPacingExports = null;
+let cameraRailWasmPromise = null;
+let cameraRailExports = null;
 
 export async function ensureRulWasm() {
   if (rulModule) return rulModule;
@@ -799,4 +801,135 @@ export function drawLetteredPanel(canvas, imageEl, scene, langMode = "bi", style
   }
 
   drawSfxBadge(ctx, w, h, pad, scene, langMode, place);
+}
+
+// ---------------------------------------------------------------------------
+// Lazy-loaded 0-import camera_rail_patch.wasm leaf loaders (Wave 5: #1 / #2 / #14)
+// Keeps docs/wasm/comic_render.wasm untouched (< 64 KB) for readers who never edit.
+// ---------------------------------------------------------------------------
+
+export async function ensureCameraRailWasm() {
+  if (cameraRailExports) return cameraRailExports;
+  if (!cameraRailWasmPromise) {
+    cameraRailWasmPromise = (async () => {
+      const wasmUrl = new URL("../wasm/camera_rail_patch.wasm", import.meta.url);
+      let instance;
+      if (WebAssembly.instantiateStreaming) {
+        try {
+          const res = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+          instance = res.instance;
+        } catch {
+          const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+          instance = (await WebAssembly.instantiate(bytes, {})).instance;
+        }
+      } else {
+        const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+        instance = (await WebAssembly.instantiate(bytes, {})).instance;
+      }
+      cameraRailExports = instance.exports;
+      return cameraRailExports;
+    })();
+  }
+  return cameraRailWasmPromise;
+}
+
+/**
+ * Evaluates a 4-keyframe Catmull-Rom 3D camera rail at integer `tMs` within `[t0Ms, t1Ms]`.
+ * Each keyframe is `{ yaw, pitch, zoom, fov }`.
+ */
+export async function evalCameraRail(keyframes, tMs, opts = {}) {
+  if (!Array.isArray(keyframes) || keyframes.length < 4) {
+    throw new Error("evalCameraRail requires 4 keyframes [p0, p1, p2, p3]");
+  }
+  const ex = await ensureCameraRailWasm();
+  const [k0, k1, k2, k3] = keyframes;
+  const t0Ms = Math.floor(opts.t0Ms ?? 0);
+  const t1Ms = Math.floor(opts.t1Ms ?? 5000);
+  const easeMode = Math.floor(opts.easeMode ?? 1);
+  const itMs = Math.floor(tMs);
+  return {
+    progressBps: ex.cr_eval_progress_bps(itMs, t0Ms, t1Ms, easeMode),
+    yaw: ex.cr_eval_pose_channel_f64(k0.yaw, k1.yaw, k2.yaw, k3.yaw, itMs, t0Ms, t1Ms, easeMode, 0),
+    pitch: ex.cr_eval_pose_channel_f64(k0.pitch, k1.pitch, k2.pitch, k3.pitch, itMs, t0Ms, t1Ms, easeMode, 1),
+    zoom: ex.cr_eval_pose_channel_f64(k0.zoom, k1.zoom, k2.zoom, k3.zoom, itMs, t0Ms, t1Ms, easeMode, 2),
+    fov: ex.cr_eval_pose_channel_f64(k0.fov, k1.fov, k2.fov, k3.fov, itMs, t0Ms, t1Ms, easeMode, 3),
+  };
+}
+
+/**
+ * Validates a Pause-and-Circle-to-Edit pin `(u, v, r)` + `frameMs` via `camera_rail_patch.wasm`,
+ * checks temporal/spatial overlap against `existingPins`, and optionally emits deterministic
+ * zero-leak `pipe.patch.v2` JSON.
+ */
+export async function validateCirclePatch(pin, existingPins = [], opts = {}) {
+  const ex = await ensureCameraRailWasm();
+  const maxMs = Math.floor(pin.maxMs ?? opts.maxMs ?? 5000);
+  const frameMs = Math.floor(pin.frameMs ?? 0);
+  const useBps =
+    typeof pin.uBps === "number" && typeof pin.vBps === "number" && typeof pin.rBps === "number";
+  const uBps = useBps ? Math.floor(pin.uBps) : Math.round(Number(pin.u) * 10000);
+  const vBps = useBps ? Math.floor(pin.vBps) : Math.round(Number(pin.v) * 10000);
+  const rBps = useBps ? Math.floor(pin.rBps) : Math.round(Number(pin.r) * 10000);
+  const code = useBps
+    ? ex.cp_validate_pin_bps(uBps, vBps, rBps, frameMs, maxMs)
+    : ex.cp_validate_pin_f64(Number(pin.u), Number(pin.v), Number(pin.r), frameMs, maxMs);
+
+  let overlap = false;
+  if (code === 0 && Array.isArray(existingPins)) {
+    const minGapMs = Math.floor(opts.minGapMs ?? 200);
+    for (const other of existingPins) {
+      const ou = typeof other.uBps === "number" ? Math.floor(other.uBps) : Math.round(Number(other.u) * 10000);
+      const ov = typeof other.vBps === "number" ? Math.floor(other.vBps) : Math.round(Number(other.v) * 10000);
+      const or = typeof other.rBps === "number" ? Math.floor(other.rBps) : Math.round(Number(other.r) * 10000);
+      const ot = Math.floor(other.frameMs ?? 0);
+      if (ex.cp_overlap_guard(uBps, vBps, rBps, frameMs, ou, ov, or, ot, minGapMs) === 1) {
+        overlap = true;
+        break;
+      }
+    }
+  }
+
+  let patchJson = null;
+  if (opts.emitJson && code === 0 && !overlap) {
+    const enc = new TextEncoder();
+    const viBytes = enc.encode(opts.noteVi || "");
+    const enBytes = enc.encode(opts.noteEn || "");
+    const outCap = Math.max(512, viBytes.length * 2 + enBytes.length * 2 + 256);
+    const allocFn = ex.alien_wasm_alloc || ex.alloc;
+    const freeFn = ex.alien_wasm_free || ex.dealloc;
+    const pVi = viBytes.length > 0 ? allocFn(viBytes.length) : 0;
+    const pEn = enBytes.length > 0 ? allocFn(enBytes.length) : 0;
+    const pOut = allocFn(outCap);
+    try {
+      if (pVi) new Uint8Array(ex.memory.buffer, pVi, viBytes.length).set(viBytes);
+      if (pEn) new Uint8Array(ex.memory.buffer, pEn, enBytes.length).set(enBytes);
+      const len = ex.cp_emit_patch_json_into(
+        Math.floor(opts.partId ?? -1),
+        uBps,
+        vBps,
+        rBps,
+        frameMs,
+        maxMs,
+        Math.round((opts.yaw ?? 0) * 100),
+        Math.round((opts.pitch ?? 0) * 100),
+        Math.round((opts.zoom ?? 1) * 100),
+        Math.round((opts.fov ?? 45) * 100),
+        pVi,
+        viBytes.length,
+        pEn,
+        enBytes.length,
+        pOut,
+        outCap
+      );
+      if (len >= 0) {
+        patchJson = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, pOut, len));
+      }
+    } finally {
+      if (pVi) freeFn(pVi, viBytes.length);
+      if (pEn) freeFn(pEn, enBytes.length);
+      freeFn(pOut, outCap);
+    }
+  }
+
+  return { ok: code === 0 && !overlap, code, overlap, uBps, vBps, rBps, frameMs, patchJson };
 }

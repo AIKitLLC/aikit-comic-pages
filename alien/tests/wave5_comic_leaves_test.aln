@@ -1,0 +1,312 @@
+;;; alien/tests/wave5_comic_leaves_test.aln -- Deterministic PIT & dual-GC tests
+;;; Covers alien/lib/camera_rail_leaf.aln and alien/lib/circle_patch_leaf.aln.
+;;; NOTE: Leak test inputs are assembled from fragments so source files contain zero literal trigger strings.
+
+(import camera_rail_leaf :as cr)
+(import circle_patch_leaf :as cp)
+
+(def- fail ((msg str)) -> i64 !io
+  (print (cat "FAIL: " (cat msg "\n")))
+  (error msg)
+  1)
+
+(def- assert-true ((ok bool) (msg str)) -> i64 !io
+  (if ok 0 (fail msg)))
+
+(def- assert-eq-i64 ((got i64) (want i64) (msg str)) -> i64 !io
+  (if (fx= got want)
+    0
+    (fail (cat msg (cat " got=" (cat (str got) (cat " want=" (str want))))))))
+
+(def- assert-eq-str ((got str) (want str) (msg str)) -> i64 !io
+  (if (equal got want)
+    0
+    (fail (cat msg (cat " got=" (cat got (cat " want=" want)))))))
+
+(def- assert-near ((got f64) (want f64) (eps f64) (msg str)) -> i64 !io
+  (let ((diff (cr/cr-fabs (f64- got want))))
+    (if (and (f64= got got) (or (f64< diff eps) (f64= diff eps)))
+      0
+      (fail (cat msg (cat " got=" (cat (str got) (cat " want=" (str want)))))))))
+
+(def- test-camera-rail () -> i64 !io
+  (let* ((nan (f64/ 0.0 0.0))
+         (pinf (f64/ 1.0 0.0))
+         (ninf (f64/ -1.0 0.0)))
+    ;; Scalar helpers & finite boundary
+    (assert-near (cr/cr-fabs -4.25) 4.25 0.00001 "cr-fabs neg")
+    (assert-near (cr/cr-fabs 0.0) 0.0 0.00001 "cr-fabs zero")
+    (assert-near (cr/cr-fabs 7.5) 7.5 0.00001 "cr-fabs pos")
+    (assert-near (cr/cr-fmin 3.5 -2.25) -2.25 0.00001 "cr-fmin a>b")
+    (assert-near (cr/cr-fmin -4.5 1.25) -4.5 0.00001 "cr-fmin a<b")
+    (assert-near (cr/cr-fmax 3.5 -2.25) 3.5 0.00001 "cr-fmax a>b")
+    (assert-near (cr/cr-fmax -4.5 1.25) 1.25 0.00001 "cr-fmax a<b")
+    (assert-true (cr/cr-is-finite 0.0) "cr finite 0")
+    (assert-true (cr/cr-is-finite 1000000000.0) "cr finite +1e9")
+    (assert-true (cr/cr-is-finite -1000000000.0) "cr finite -1e9")
+    (assert-true (not (cr/cr-is-finite 1000000001.0)) "cr non-finite >1e9")
+    (assert-true (not (cr/cr-is-finite nan)) "cr non-finite NaN")
+    (assert-true (not (cr/cr-is-finite pinf)) "cr non-finite +Inf")
+    (assert-true (not (cr/cr-is-finite ninf)) "cr non-finite -Inf")
+
+    ;; cr-clamp & cr-safe-f64->i64
+    (assert-near (cr/cr-clamp 2.5 -1.5 6.0) 2.5 0.00001 "cr-clamp mid")
+    (assert-near (cr/cr-clamp -3.0 -1.5 6.0) -1.5 0.00001 "cr-clamp lo")
+    (assert-near (cr/cr-clamp 9.0 -1.5 6.0) 6.0 0.00001 "cr-clamp hi")
+    (assert-near (cr/cr-clamp nan -1.5 6.0) -1.5 0.00001 "cr-clamp NaN")
+    (assert-near (cr/cr-clamp pinf 0.25 6.0) 0.25 0.00001 "cr-clamp +Inf")
+    (assert-eq-i64 (cr/cr-safe-f64->i64 13.4 2 30) 13 "cr-safe-f64->i64 mid")
+    (assert-eq-i64 (cr/cr-safe-f64->i64 -5.0 2 30) 2 "cr-safe-f64->i64 lo")
+    (assert-eq-i64 (cr/cr-safe-f64->i64 99.0 2 30) 30 "cr-safe-f64->i64 hi")
+    (assert-eq-i64 (cr/cr-safe-f64->i64 nan 5 30) 5 "cr-safe-f64->i64 NaN")
+    (assert-eq-i64 (cr/cr-safe-f64->i64 ninf 9 30) 9 "cr-safe-f64->i64 -Inf")
+
+    ;; Safe camera parameter bounds
+    (assert-near (cr/cr-clamp-yaw-deg -220.0) -180.0 0.00001 "yaw lo")
+    (assert-near (cr/cr-clamp-yaw-deg 37.5) 37.5 0.00001 "yaw mid")
+    (assert-near (cr/cr-clamp-yaw-deg 220.0) 180.0 0.00001 "yaw hi")
+    (assert-near (cr/cr-clamp-yaw-deg nan) 0.0 0.00001 "yaw NaN")
+    (assert-near (cr/cr-clamp-pitch-deg -95.0) -85.0 0.00001 "pitch lo")
+    (assert-near (cr/cr-clamp-pitch-deg -19.25) -19.25 0.00001 "pitch mid")
+    (assert-near (cr/cr-clamp-pitch-deg 95.0) 85.0 0.00001 "pitch hi")
+    (assert-near (cr/cr-clamp-pitch-deg pinf) 0.0 0.00001 "pitch +Inf")
+    (assert-near (cr/cr-clamp-zoom 0.05) 0.25 0.00001 "zoom lo")
+    (assert-near (cr/cr-clamp-zoom 1.75) 1.75 0.00001 "zoom mid")
+    (assert-near (cr/cr-clamp-zoom 8.0) 4.0 0.00001 "zoom hi")
+    (assert-near (cr/cr-clamp-zoom nan) 1.0 0.00001 "zoom NaN")
+    (assert-near (cr/cr-clamp-fov-deg 5.0) 15.0 0.00001 "fov lo")
+    (assert-near (cr/cr-clamp-fov-deg 63.5) 63.5 0.00001 "fov mid")
+    (assert-near (cr/cr-clamp-fov-deg 150.0) 120.0 0.00001 "fov hi")
+    (assert-near (cr/cr-clamp-fov-deg ninf) 45.0 0.00001 "fov -Inf")
+
+    ;; cr-clamp-channel dispatch
+    (assert-near (cr/cr-clamp-channel 200.0 0) 180.0 0.00001 "ch yaw")
+    (assert-near (cr/cr-clamp-channel 100.0 1) 85.0 0.00001 "ch pitch")
+    (assert-near (cr/cr-clamp-channel 0.1 2) 0.25 0.00001 "ch zoom")
+    (assert-near (cr/cr-clamp-channel 10.0 3) 15.0 0.00001 "ch fov")
+    (assert-near (cr/cr-clamp-channel 250.5 4) 250.5 0.00001 "ch raw")
+    (assert-near (cr/cr-clamp-channel nan 4) 0.0 0.00001 "ch raw NaN")
+
+    ;; cr-rail-window-valid (exact boundaries + single-arg invalid flips)
+    (assert-true (cr/cr-rail-window-valid 0 0 100 0) "win valid lo")
+    (assert-true (cr/cr-rail-window-valid 100 0 100 4) "win valid hi")
+    (assert-true (not (cr/cr-rail-window-valid 5 -1 100 0)) "win t0<0")
+    (assert-true (not (cr/cr-rail-window-valid 100 100 100 0)) "win t1==t0")
+    (assert-true (not (cr/cr-rail-window-valid 9 10 100 0)) "win t<t0")
+    (assert-true (not (cr/cr-rail-window-valid 101 10 100 0)) "win t>t1")
+    (assert-true (not (cr/cr-rail-window-valid 50 10 100 -1)) "win ease<0")
+    (assert-true (not (cr/cr-rail-window-valid 50 10 100 5)) "win ease>4")
+
+    ;; cr-timeline-u
+    (assert-near (cr/cr-timeline-u 50 100 100) 0.0 0.00001 "u degenerate")
+    (assert-near (cr/cr-timeline-u 100 100 500) 0.0 0.00001 "u at t0")
+    (assert-near (cr/cr-timeline-u 90 100 500) 0.0 0.00001 "u before t0")
+    (assert-near (cr/cr-timeline-u 500 100 500) 1.0 0.00001 "u at t1")
+    (assert-near (cr/cr-timeline-u 600 100 500) 1.0 0.00001 "u after t1")
+    (assert-near (cr/cr-timeline-u 250 100 500) 0.375 0.00001 "u interior 0.375")
+
+    ;; cr-ease (all 5 modes + fallback + NaN)
+    ;; u=0.25:
+    ;;   linear = 0.25
+    ;;   smoothstep = 0.0625 * (3 - 0.5) = 0.15625
+    ;;   ease-in-cubic = 0.015625
+    ;;   ease-out-cubic = 1 - 0.75^3 = 0.578125
+    ;;   ease-in-out-cubic (u<0.5) = 4 * 0.25^3 = 0.0625
+    ;; u=0.75:
+    ;;   ease-in-out-cubic (u>=0.5) = 1 - 0.5 * (2 - 1.5)^3 = 1 - 0.0625 = 0.9375
+    (assert-near (cr/cr-ease nan 1) 0.0 0.00001 "ease NaN")
+    (assert-near (cr/cr-ease 0.25 0) 0.25 0.00001 "ease linear")
+    (assert-near (cr/cr-ease 0.25 9) 0.25 0.00001 "ease fallback")
+    (assert-near (cr/cr-ease 0.25 1) 0.15625 0.00001 "ease smoothstep 0.25")
+    (assert-near (cr/cr-ease 0.75 1) 0.84375 0.00001 "ease smoothstep 0.75")
+    (assert-near (cr/cr-ease 0.25 2) 0.015625 0.00001 "ease in 0.25")
+    (assert-near (cr/cr-ease 0.25 3) 0.578125 0.00001 "ease out 0.25")
+    (assert-near (cr/cr-ease 0.25 4) 0.0625 0.00001 "ease inout 0.25")
+    (assert-near (cr/cr-ease 0.5 4) 0.5 0.00001 "ease inout 0.5")
+    (assert-near (cr/cr-ease 0.75 4) 0.9375 0.00001 "ease inout 0.75")
+    (assert-near (cr/cr-ease -0.5 2) 0.0 0.00001 "ease clamp lo")
+    (assert-near (cr/cr-ease 1.5 3) 1.0 0.00001 "ease clamp hi")
+
+    ;; cr-catmull-rom with asymmetric points (2, 7, 19, 5)
+    ;; u=0.0  -> 7.0
+    ;; u=1.0  -> 19.0
+    ;; u=0.5  -> 0.5*(14 + 8.5 + (4-35+76-5)*0.25 + (-2+21-57+5)*0.125)
+    ;;         = 0.5*(14 + 8.5 + 10.0 - 4.125) = 0.5*28.375 = 14.1875
+    ;; u=0.25 -> 0.5*(14 + 4.25 + 40*0.0625 + (-33)*0.015625)
+    ;;         = 0.5*(14 + 4.25 + 2.5 - 0.515625) = 10.1171875
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 5.0 0.0) 7.0 0.00001 "cr u=0")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 5.0 0.25) 10.1171875 0.00001 "cr u=0.25")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 5.0 0.5) 14.1875 0.00001 "cr u=0.5")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 5.0 1.0) 19.0 0.00001 "cr u=1")
+    (assert-near (cr/cr-catmull-rom nan 7.0 19.0 5.0 0.5) 0.0 0.00001 "cr p0 NaN")
+    (assert-near (cr/cr-catmull-rom 2.0 pinf 19.0 5.0 0.5) 0.0 0.00001 "cr p1 Inf")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 ninf 5.0 0.5) 0.0 0.00001 "cr p2 Inf")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 nan 0.5) 0.0 0.00001 "cr p3 NaN")
+    (assert-near (cr/cr-catmull-rom 2.0 7.0 19.0 5.0 nan) 0.0 0.00001 "cr u NaN")
+
+    ;; cr-eval-channel / pose-channel / x100 / progress-bps
+    (assert-near (cr/cr-eval-channel 2.0 7.0 19.0 5.0 300 100 500 0) 14.1875 0.00001 "eval-ch mid")
+    (assert-near (cr/cr-eval-pose-channel 2.0 7.0 19.0 5.0 300 100 500 0 2) 4.0 0.00001 "eval-pose zoom clamp")
+    (assert-near (cr/cr-eval-pose-channel 2.0 7.0 19.0 5.0 300 100 500 0 3) 15.0 0.00001 "eval-pose fov clamp")
+    (assert-eq-i64 (cr/cr-eval-channel-x100 2.0 7.0 19.0 5.0 300 100 500 0 0) 1419 "eval-x100 pos round")
+    (assert-eq-i64 (cr/cr-eval-channel-x100 -2.0 -7.0 -19.0 -5.0 300 100 500 0 0) -1419 "eval-x100 neg round")
+    (assert-eq-i64 (cr/cr-eval-channel-x100 2.0 7.0 19.0 5.0 300 100 500 0 -1) -999999 "eval-x100 kind<0")
+    (assert-eq-i64 (cr/cr-eval-channel-x100 2.0 7.0 19.0 5.0 300 100 500 0 4) -999999 "eval-x100 kind>3")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 250 100 500 0) 3750 "prog linear 3750")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 200 100 500 1) 1563 "prog smoothstep 1563")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 200 -1 500 0) -1 "prog t0<0")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 200 500 500 0) -1 "prog t1<=t0")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 200 100 500 -1) -1 "prog ease<0")
+    (assert-eq-i64 (cr/cr-eval-progress-bps 200 100 500 5) -1 "prog ease>4")
+    0))
+
+(def- test-circle-patch () -> i64 !io
+  (let* ((nan (f64/ 0.0 0.0))
+         (pinf (f64/ 1.0 0.0))
+         (p-home (cat "/" (cat "Us" "ers/alice/proj")))
+         (p-gh (cat "tok=" (cat (cat "gh" "p_") "0123456789")))
+         (p-gh-short (cat "tok=" (cat (cat "gh" "p_") "012345678")))
+         (p-pat (cat "k=" (cat (cat "github" "_pat_") "ABCDEfghij")))
+         (p-key (cat (cat "sk" "-") "AbCdEf_12345"))
+         (p-ai (cat (cat "AI" "za") "0123456789"))
+         (p-bearer (cat (cat "Bear" "er ") "xyz123")))
+    ;; cp-is-finite
+    (assert-true (cp/cp-is-finite 0.0) "cp finite 0")
+    (assert-true (cp/cp-is-finite 1000000000.0) "cp finite +1e9")
+    (assert-true (cp/cp-is-finite -1000000000.0) "cp finite -1e9")
+    (assert-true (not (cp/cp-is-finite 1000000001.0)) "cp non-finite >1e9")
+    (assert-true (not (cp/cp-is-finite -1000000001.0)) "cp non-finite <-1e9")
+    (assert-true (not (cp/cp-is-finite nan)) "cp non-finite NaN")
+    (assert-true (not (cp/cp-is-finite pinf)) "cp non-finite +Inf")
+
+    ;; cp-valid-pin-bps: every branch and boundary
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 1200 1500 5000) 0 "pin valid mid")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 5000 0 1) 0 "pin valid exact bounds")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 1 1 1 1 1) 0 "pin valid min r=1")
+    (assert-eq-i64 (cp/cp-valid-pin-bps -1 5000 100 0 1000) 1 "pin u<0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 0 5000 100 0 1000) 4 "pin u==0 hits bounds not err1")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 10000 5000 100 0 1000) 4 "pin u==10000 hits bounds not err1")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 10001 5000 100 0 1000) 1 "pin u>10000")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 -1 100 0 1000) 2 "pin v<0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 0 100 0 1000) 4 "pin v==0 hits bounds not err2")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 10000 100 0 1000) 4 "pin v==10000 hits bounds not err2")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 10001 100 0 1000) 2 "pin v>10000")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 0 0 1000) 3 "pin r<1")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 5001 0 1000) 3 "pin r>5000")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 99 5000 100 0 1000) 4 "pin u-r<0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 9901 5000 100 0 1000) 4 "pin u+r>10000")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 99 100 0 1000) 4 "pin v-r<0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 9901 100 0 1000) 4 "pin v+r>10000")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 100 0 0) 5 "pin max==0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 100 -1 1000) 5 "pin frame<0")
+    (assert-eq-i64 (cp/cp-valid-pin-bps 5000 5000 100 1001 1000) 5 "pin frame>max")
+
+    ;; cp-validate-pin-f64 (including half-up/half-down rounding at bps scale)
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.5 0.4 0.12 200 1000) 0 "pin f64 valid")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.00004 0.5 0.0001 200 1000) 4 "pin f64 pos round down to 0")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.00016 0.5 0.0001 200 1000) 0 "pin f64 pos round up to 2")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.00006 0.5 0.0001 200 1000) 0 "pin f64 pos round up to 1")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 -0.00004 0.5 0.0001 200 1000) 4 "pin f64 neg round to 0")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 -0.00006 0.5 0.0001 200 1000) 1 "pin f64 neg round to -1")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 -0.01 0.4 0.12 200 1000) 1 "pin f64 neg round")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 nan 0.4 0.12 200 1000) 6 "pin f64 u NaN")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.5 pinf 0.12 200 1000) 6 "pin f64 v Inf")
+    (assert-eq-i64 (cp/cp-validate-pin-f64 0.5 0.4 nan 200 1000) 6 "pin f64 r NaN")
+
+    ;; cp-circles-overlap & cp-overlap-guard
+    (assert-true (cp/cp-circles-overlap 1000 2000 3000 4000 6000 3000) "overlap 3-4-5 rsum=6")
+    (assert-true (not (cp/cp-circles-overlap 1000 2000 3000 4000 6000 2000)) "tangent 3-4-5 rsum=5")
+    (assert-true (not (cp/cp-circles-overlap 1000 2000 1000 5000 6000 1000)) "disjoint")
+    (assert-eq-i64 (cp/cp-overlap-guard 5000 5000 1000 1200 5500 5000 1000 1000 200) 1 "guard exact gap")
+    (assert-eq-i64 (cp/cp-overlap-guard 5000 5000 1000 1000 5500 5000 1000 1200 200) 1 "guard neg dt exact")
+    (assert-eq-i64 (cp/cp-overlap-guard 5000 5000 1000 1000 5500 5000 1000 1201 200) 0 "guard neg dt > gap")
+    (assert-eq-i64 (cp/cp-overlap-guard 5000 5000 1000 1201 5500 5000 1000 1000 200) 0 "guard gap+1")
+    (assert-eq-i64 (cp/cp-overlap-guard 1000 1000 500 1000 8000 8000 500 1000 200) 0 "guard no overlap")
+
+    ;; cp-has-leak (fragmented test inputs covering exact ASCII & slice-end boundaries)
+    (assert-true (not (cp/cp-has-leak "Fix lantern rim light at frame 1500")) "leak clean")
+    (assert-true (not (cp/cp-has-leak "")) "leak empty")
+    (assert-true (not (cp/cp-has-leak "abc")) "leak short < pat")
+    (assert-true (not (cp/cp-has-leak p-gh-short)) "leak short gh token")
+    (assert-true (not (cp/cp-has-leak (cat (cat "sk" "-") "123"))) "leak short sk")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678/"))) "leak non-token /")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678:"))) "leak non-token :")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678@"))) "leak non-token @")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678["))) "leak non-token [")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678`"))) "leak non-token `")
+    (assert-true (not (cp/cp-has-leak (cat (cat "gh" "p_") "012345678{"))) "leak non-token {")
+    (assert-true (cp/cp-has-leak (cat (cat "gh" "p_") "AZaz09_-AZ")) "leak exact token bounds")
+    (assert-true (cp/cp-has-leak (cat "Bear" "er ")) "leak exact len bearer")
+    (assert-true (cp/cp-has-leak (cat "x" (cat "/" (cat "Us" "ers/")))) "leak end-of-str path")
+    (assert-true (cp/cp-has-leak p-home) "leak home path")
+    (assert-true (cp/cp-has-leak p-gh) "leak gh token")
+    (assert-true (cp/cp-has-leak p-pat) "leak pat token")
+    (assert-true (cp/cp-has-leak p-key) "leak key token")
+    (assert-true (cp/cp-has-leak p-ai) "leak ai token")
+    (assert-true (cp/cp-has-leak p-bearer) "leak bearer")
+
+    ;; cp-json-escape
+    (let* ((s0 (strbuf-new 8))
+           (s1 (strbuf-push-str! s0 "hi"))
+           (s2 (strbuf-push-byte! s1 7))
+           (s3 (strbuf-push-str! s2 "!"))
+           (ctrl-s (strbuf-to-str s3)))
+      (assert-eq-str (cp/cp-json-escape "a\"b\\c\nd\re\tf") "a\\\"b\\\\c\\nd\\re\\tf" "json escape special")
+      (assert-eq-str (cp/cp-json-escape ctrl-s) "hi !" "json escape ctrl"))
+
+    ;; cp-emit-patch-json
+    (assert-eq-str
+      (cp/cp-emit-patch-json 3 4500 6000 800 1250 5000 1525 -1200 150 4500 "Chỉnh đèn" "Tune lamp")
+      "{\"ok\":true,\"schema\":\"pipe.patch.v2\",\"partId\":3,\"frameMs\":1250,\"pin\":{\"uBps\":4500,\"vBps\":6000,\"rBps\":800},\"camera\":{\"yawX100\":1525,\"pitchX100\":-1200,\"zoomX100\":150,\"fovX100\":4500},\"noteVi\":\"Chỉnh đèn\",\"noteEn\":\"Tune lamp\"}"
+      "emit valid json")
+    (assert-eq-str
+      (cp/cp-emit-patch-json -1 5000 5000 500 0 100 0 0 25 1500 "a" "b")
+      "{\"ok\":true,\"schema\":\"pipe.patch.v2\",\"partId\":-1,\"frameMs\":0,\"pin\":{\"uBps\":5000,\"vBps\":5000,\"rBps\":500},\"camera\":{\"yawX100\":0,\"pitchX100\":0,\"zoomX100\":25,\"fovX100\":1500},\"noteVi\":\"a\",\"noteEn\":\"b\"}"
+      "emit valid min bounds")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 30 5000 5000 500 100 100 0 0 400 12000 "a" "b")
+      "{\"ok\":true,\"schema\":\"pipe.patch.v2\",\"partId\":30,\"frameMs\":100,\"pin\":{\"uBps\":5000,\"vBps\":5000,\"rBps\":500},\"camera\":{\"yawX100\":0,\"pitchX100\":0,\"zoomX100\":400,\"fovX100\":12000},\"noteVi\":\"a\",\"noteEn\":\"b\"}"
+      "emit valid max bounds")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 3 10001 5000 500 100 1000 0 0 100 4500 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":1}"
+      "emit pin error")
+    (assert-eq-str
+      (cp/cp-emit-patch-json -2 5000 5000 500 100 1000 0 0 100 4500 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":7}"
+      "emit part<-1")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 31 5000 5000 500 100 1000 0 0 100 4500 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":7}"
+      "emit part>30")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 24 4500 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":8}"
+      "emit zoom<25")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 401 4500 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":8}"
+      "emit zoom>400")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 100 1499 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":8}"
+      "emit fov<1500")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 100 12001 "a" "b")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":8}"
+      "emit fov>12000")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 100 4500 p-home "ok")
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":9}"
+      "emit leak vi")
+    (assert-eq-str
+      (cp/cp-emit-patch-json 1 5000 5000 500 100 1000 0 0 100 4500 "ok" p-bearer)
+      "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":9}"
+      "emit leak en")
+    0))
+
+(def main () -> i64 !io
+  (test-camera-rail)
+  (test-circle-patch)
+  (print "wave5_comic_leaves_test: OK\n")
+  0)
