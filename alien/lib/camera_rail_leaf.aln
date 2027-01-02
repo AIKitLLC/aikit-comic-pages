@@ -1,0 +1,170 @@
+;;; alien/lib/camera_rail_leaf.aln -- Pure-Alien (--caps none) 3D Camera Rail Leaf Library
+;;; Advances #1 (Unreal Sequencer / Luma Ray 2 keyframed camera rails over integer-ms timeline).
+;;; Exports:
+;;;   1. NaN/Inf-safe scalar guards & camera parameter bounds (yaw, pitch, zoom, fov)
+;;;   2. Integer-ms timeline normalization & 5 cubic/linear easing curves
+;;;   3. Uniform Catmull-Rom spline interpolation (fail-closed on NaN/Inf)
+;;;   4. Exact x100 integer channel evaluator & rail window status validator
+
+(module camera_rail_leaf
+  (export cr-fabs
+          cr-fmin
+          cr-fmax
+          cr-is-finite
+          cr-clamp
+          cr-safe-f64->i64
+          cr-clamp-yaw-deg
+          cr-clamp-pitch-deg
+          cr-clamp-zoom
+          cr-clamp-fov-deg
+          cr-clamp-channel
+          cr-timeline-u
+          cr-ease
+          cr-catmull-rom
+          cr-eval-channel
+          cr-eval-pose-channel
+          cr-eval-channel-x100
+          cr-eval-progress-bps
+          cr-rail-window-valid)
+
+  ;; -------------------- Safe Scalar Guards --------------------
+  (def cr-fabs ((x f64)) -> f64
+    (if (f64< x 0.0) (f64- 0.0 x) x))
+
+  (def cr-fmin ((a f64) (b f64)) -> f64
+    (if (f64< a b) a b))
+
+  (def cr-fmax ((a f64) (b f64)) -> f64
+    (if (f64> a b) a b))
+
+  (def cr-is-finite ((x f64)) -> bool
+    (and (f64= x x) (or (f64< (cr-fabs x) 1000000000.0) (f64= (cr-fabs x) 1000000000.0))))
+
+  (def cr-clamp ((x f64) (lo f64) (hi f64)) -> f64
+    (if (cr-is-finite x)
+      (cr-fmin hi (cr-fmax lo x))
+      lo))
+
+  (def cr-safe-f64->i64 ((x f64) (lo i64) (hi i64)) -> i64
+    (if (not (cr-is-finite x))
+      lo
+      (let* ((cx (cr-fmin (f64 hi) (cr-fmax (f64 lo) x)))
+             (iv (f64->int cx)))
+        (if (fixnump iv) (fx+ iv 0) lo))))
+
+  ;; -------------------- Camera Safe Bounds --------------------
+  (def cr-clamp-yaw-deg ((yaw f64)) -> f64
+    (if (cr-is-finite yaw)
+      (cr-fmin 180.0 (cr-fmax -180.0 yaw))
+      0.0))
+
+  (def cr-clamp-pitch-deg ((pitch f64)) -> f64
+    (if (cr-is-finite pitch)
+      (cr-fmin 85.0 (cr-fmax -85.0 pitch))
+      0.0))
+
+  (def cr-clamp-zoom ((zoom f64)) -> f64
+    (if (cr-is-finite zoom)
+      (cr-fmin 4.0 (cr-fmax 0.25 zoom))
+      1.0))
+
+  (def cr-clamp-fov-deg ((fov f64)) -> f64
+    (if (cr-is-finite fov)
+      (cr-fmin 120.0 (cr-fmax 15.0 fov))
+      45.0))
+
+  ;; kind: 0=yaw, 1=pitch, 2=zoom, 3=fov, 4=raw finite
+  (def cr-clamp-channel ((val f64) (kind i64)) -> f64
+    (cond
+      ((fx= kind 0) (cr-clamp-yaw-deg val))
+      ((fx= kind 1) (cr-clamp-pitch-deg val))
+      ((fx= kind 2) (cr-clamp-zoom val))
+      ((fx= kind 3) (cr-clamp-fov-deg val))
+      (t (if (cr-is-finite val) val 0.0))))
+
+  ;; -------------------- Timeline & Easing Curves --------------------
+  (def cr-rail-window-valid ((t-ms i64) (t0-ms i64) (t1-ms i64) (ease-mode i64)) -> bool
+    (and (fx>= t0-ms 0)
+         (fx> t1-ms t0-ms)
+         (fx>= t-ms t0-ms)
+         (fx<= t-ms t1-ms)
+         (fx>= ease-mode 0)
+         (fx<= ease-mode 4)))
+
+  (def cr-timeline-u ((t-ms i64) (t0-ms i64) (t1-ms i64)) -> f64
+    (cond
+      ((fx<= t1-ms t0-ms) 0.0)
+      ((fx<= t-ms t0-ms) 0.0)
+      ((fx>= t-ms t1-ms) 1.0)
+      (t (f64/ (f64 (fx- t-ms t0-ms)) (f64 (fx- t1-ms t0-ms))))))
+
+  ;; mode: 0=linear, 1=smoothstep, 2=ease-in-cubic, 3=ease-out-cubic, 4=ease-in-out-cubic
+  (def cr-ease ((u f64) (mode i64)) -> f64
+    (if (not (cr-is-finite u))
+      0.0
+      (let ((c (cr-clamp u 0.0 1.0)))
+        (cond
+          ((fx= mode 1)
+           (f64* (f64* c c) (f64- 3.0 (f64* 2.0 c))))
+          ((fx= mode 2)
+           (f64* (f64* c c) c))
+          ((fx= mode 3)
+           (let ((inv (f64- 1.0 c)))
+             (f64- 1.0 (f64* (f64* inv inv) inv))))
+          ((fx= mode 4)
+           (if (f64< c 0.5)
+             (f64* 4.0 (f64* (f64* c c) c))
+             (let ((inv (f64- 2.0 (f64* 2.0 c))))
+               (f64- 1.0 (f64* 0.5 (f64* (f64* inv inv) inv))))))
+          (t c)))))
+
+  ;; -------------------- Catmull-Rom Spline --------------------
+  (def cr-catmull-rom ((p0 f64) (p1 f64) (p2 f64) (p3 f64) (u f64)) -> f64
+    (if (or (not (cr-is-finite p0))
+            (not (cr-is-finite p1))
+            (not (cr-is-finite p2))
+            (not (cr-is-finite p3))
+            (not (cr-is-finite u)))
+      0.0
+      (let* ((cu (cr-clamp u 0.0 1.0))
+             (u2 (f64* cu cu))
+             (u3 (f64* u2 cu))
+             (t0 (f64* 2.0 p1))
+             (t1 (f64* (f64- p2 p0) cu))
+             (t2 (f64* (f64+ (f64- (f64* 2.0 p0) (f64* 5.0 p1))
+                             (f64- (f64* 4.0 p2) p3))
+                       u2))
+             (t3 (f64* (f64+ (f64- (f64* 3.0 p1) p0)
+                             (f64- p3 (f64* 3.0 p2)))
+                       u3)))
+        (f64* 0.5 (f64+ (f64+ t0 t1) (f64+ t2 t3))))))
+
+  (def cr-eval-channel ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+                        (t-ms i64) (t0-ms i64) (t1-ms i64) (ease-mode i64)) -> f64
+    (let* ((u (cr-timeline-u t-ms t0-ms t1-ms))
+           (eu (cr-ease u ease-mode)))
+      (cr-catmull-rom p0 p1 p2 p3 eu)))
+
+  (def cr-eval-pose-channel ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+                             (t-ms i64) (t0-ms i64) (t1-ms i64)
+                             (ease-mode i64) (kind i64)) -> f64
+    (let ((raw (cr-eval-channel p0 p1 p2 p3 t-ms t0-ms t1-ms ease-mode)))
+      (cr-clamp-channel raw kind)))
+
+  (def cr-eval-channel-x100 ((p0 f64) (p1 f64) (p2 f64) (p3 f64)
+                             (t-ms i64) (t0-ms i64) (t1-ms i64)
+                             (ease-mode i64) (kind i64)) -> i64
+    (if (or (fx< kind 0) (fx> kind 3))
+      -999999
+      (let* ((v (cr-eval-pose-channel p0 p1 p2 p3 t-ms t0-ms t1-ms ease-mode kind))
+             (scaled (f64* v 100.0))
+             (rounded (if (f64< scaled 0.0) (f64- scaled 0.5) (f64+ scaled 0.5))))
+        (cr-safe-f64->i64 rounded -18000 18000))))
+
+  (def cr-eval-progress-bps ((t-ms i64) (t0-ms i64) (t1-ms i64) (ease-mode i64)) -> i64
+    (if (or (fx< t0-ms 0) (fx<= t1-ms t0-ms) (fx< ease-mode 0) (fx> ease-mode 4))
+      -1
+      (let* ((u (cr-timeline-u t-ms t0-ms t1-ms))
+             (eu (cr-ease u ease-mode))
+             (scaled (f64+ (f64* eu 10000.0) 0.5)))
+        (cr-safe-f64->i64 scaled 0 10000)))))

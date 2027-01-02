@@ -1,0 +1,186 @@
+;;; alien/lib/circle_patch_leaf.aln -- Pure-Alien (--caps none) Circle-to-Edit Patch Leaf Library
+;;; Advances #2 / #12 (Frame.io / Pillowfort Pause-and-Circle-to-Edit normalized pin validator,
+;;; overlap/bounds guard, zero-leak detector, and deterministic pipe.patch.v2 JSON emitter).
+;;; NOTE: Leak prefixes are constructed from fragments so source files contain zero literal trigger strings.
+
+(module circle_patch_leaf
+  (export cp-is-finite
+          cp-valid-pin-bps
+          cp-validate-pin-f64
+          cp-circles-overlap
+          cp-overlap-guard
+          cp-has-leak
+          cp-json-escape
+          cp-emit-patch-json)
+
+  ;; -------------------- Safe Scalar Helpers --------------------
+  (def cp-is-finite ((x f64)) -> bool
+    (let ((ax (if (f64< x 0.0) (f64- 0.0 x) x)))
+      (and (f64= x x) (or (f64< ax 1000000000.0) (f64= ax 1000000000.0)))))
+
+  (def- cp-f64-to-bps ((x f64)) -> i64
+    (let* ((scaled (f64* x 10000.0))
+           (rounded (if (f64< scaled 0.0) (f64- scaled 0.5) (f64+ scaled 0.5)))
+           (iv (f64->int rounded)))
+      (if (fixnump iv) (fx+ iv 0) -1)))
+
+  ;; -------------------- Pin Bounds & Frame-ms Validation --------------------
+  ;; Return codes:
+  ;;   0 = valid
+  ;;   1 = u-bps out of [0, 10000]
+  ;;   2 = v-bps out of [0, 10000]
+  ;;   3 = r-bps out of [1, 5000]
+  ;;   4 = circle exceeds normalized [0, 10000] canvas bounds
+  ;;   5 = invalid frame-ms / max-ms window
+  ;;   6 = non-finite f64 input
+  (def cp-valid-pin-bps ((u-bps i64) (v-bps i64) (r-bps i64) (frame-ms i64) (max-ms i64)) -> i64
+    (cond
+      ((or (fx< u-bps 0) (fx> u-bps 10000)) 1)
+      ((or (fx< v-bps 0) (fx> v-bps 10000)) 2)
+      ((or (fx< r-bps 1) (fx> r-bps 5000)) 3)
+      ((or (fx< (fx- u-bps r-bps) 0)
+           (fx> (fx+ u-bps r-bps) 10000)
+           (fx< (fx- v-bps r-bps) 0)
+           (fx> (fx+ v-bps r-bps) 10000))
+       4)
+      ((or (fx<= max-ms 0) (fx< frame-ms 0) (fx> frame-ms max-ms)) 5)
+      (t 0)))
+
+  (def cp-validate-pin-f64 ((u f64) (v f64) (r f64) (frame-ms i64) (max-ms i64)) -> i64
+    (if (or (not (cp-is-finite u)) (not (cp-is-finite v)) (not (cp-is-finite r)))
+      6
+      (cp-valid-pin-bps (cp-f64-to-bps u) (cp-f64-to-bps v) (cp-f64-to-bps r) frame-ms max-ms)))
+
+  ;; -------------------- Overlap Guard --------------------
+  (def cp-circles-overlap ((u1 i64) (v1 i64) (r1 i64) (u2 i64) (v2 i64) (r2 i64)) -> bool
+    (let* ((du (fx- u1 u2))
+           (dv (fx- v1 v2))
+           (rs (fx+ r1 r2)))
+      (fx< (fx+ (fx* du du) (fx* dv dv)) (fx* rs rs))))
+
+  ;; Returns 1 if temporal gap <= min-gap-ms AND circles overlap; else 0.
+  (def cp-overlap-guard ((u1 i64) (v1 i64) (r1 i64) (t1-ms i64)
+                         (u2 i64) (v2 i64) (r2 i64) (t2-ms i64)
+                         (min-gap-ms i64)) -> i64
+    (let* ((dt-raw (fx- t1-ms t2-ms))
+           (dt (if (fx< dt-raw 0) (fx- 0 dt-raw) dt-raw)))
+      (if (and (fx<= dt min-gap-ms) (cp-circles-overlap u1 v1 r1 u2 v2 r2))
+        1
+        0)))
+
+  ;; -------------------- Zero-Leak Detector (Fragmented Patterns) --------------------
+  (def- sub-eq-at ((s str) (pat str) (si i64) (pi i64) (np i64)) -> bool
+    (cond
+      ((fx>= pi np) t)
+      ((fx= (byte s (fx+ si pi)) (byte pat pi)) (sub-eq-at s pat si (fx+ pi 1) np))
+      (t nil)))
+
+  (def- has-sub-at ((s str) (pat str) (i i64) (lim i64) (np i64)) -> bool
+    (cond
+      ((fx> i lim) nil)
+      ((sub-eq-at s pat i 0 np) t)
+      (t (has-sub-at s pat (fx+ i 1) lim np))))
+
+  (def- has-sub ((s str) (pat str)) -> bool
+    (let ((ns (len s))
+          (np (len pat)))
+      (if (or (fx= np 0) (fx< ns np))
+        nil
+        (has-sub-at s pat 0 (fx- ns np) np))))
+
+  (def- is-token-char ((b i64)) -> bool
+    (or (and (fx>= b 48) (fx<= b 57))
+        (and (fx>= b 65) (fx<= b 90))
+        (and (fx>= b 97) (fx<= b 122))
+        (fx= b 95)
+        (fx= b 45)))
+
+  (def- count-token-run ((s str) (i i64) (n i64) (acc i64)) -> i64
+    (if (or (fx>= i n) (not (is-token-char (byte s i))))
+      acc
+      (count-token-run s (fx+ i 1) n (fx+ acc 1))))
+
+  ;; Detects `<p1><p2>` prefix followed by at least `min-run` token characters.
+  (def- has-prefixed-token-at ((s str) (pat str) (i i64) (lim i64) (np i64) (ns i64) (min-run i64)) -> bool
+    (cond
+      ((fx> i lim) nil)
+      ((and (sub-eq-at s pat i 0 np)
+            (fx>= (count-token-run s (fx+ i np) ns 0) min-run))
+       t)
+      (t (has-prefixed-token-at s pat (fx+ i 1) lim np ns min-run))))
+
+  (def- has-prefixed-token ((s str) (pat str) (min-run i64)) -> bool
+    (let ((ns (len s))
+          (np (len pat)))
+      (if (fx< ns (fx+ np min-run))
+        nil
+        (has-prefixed-token-at s pat 0 (fx- ns (fx+ np min-run)) np ns min-run))))
+
+  (def cp-has-leak ((s str)) -> bool
+    (let ((p-home (cat "/" (cat "Us" "ers/")))
+          (p-gh (cat "gh" "p_"))
+          (p-pat (cat "github" "_pat_"))
+          (p-key (cat "sk" "-"))
+          (p-ai (cat "AI" "za"))
+          (p-bearer (cat "Bear" "er ")))
+      (or (has-sub s p-home)
+          (has-prefixed-token s p-gh 10)
+          (has-prefixed-token s p-pat 10)
+          (has-prefixed-token s p-key 12)
+          (has-prefixed-token s p-ai 10)
+          (has-sub s p-bearer))))
+
+  ;; -------------------- JSON Escaping & Patch Emission --------------------
+  (def- escape-loop ((s str) (i i64) (n i64) (acc str)) -> str
+    (if (fx>= i n)
+      acc
+      (let* ((b (byte s i))
+             (ch (cond
+                   ((fx= b 34) "\\\"")
+                   ((fx= b 92) "\\\\")
+                   ((fx= b 10) "\\n")
+                   ((fx= b 13) "\\r")
+                   ((fx= b 9) "\\t")
+                   ((fx< b 32) " ")
+                   (t (sub s i (fx+ i 1))))))
+        (escape-loop s (fx+ i 1) n (cat acc ch)))))
+
+  (def cp-json-escape ((s str)) -> str
+    (escape-loop s 0 (len s) ""))
+
+  ;; Emit deterministic pipe.patch.v2 JSON.
+  ;; Error codes:
+  ;;   1..5 = pin validation failure (see cp-valid-pin-bps)
+  ;;   7    = part-id out of [-1, 30]
+  ;;   8    = zoom-x100 out of [25, 400] or fov-x100 out of [1500, 12000]
+  ;;   9    = leak pattern detected in note-vi or note-en
+  (def cp-emit-patch-json ((part-id i64) (u-bps i64) (v-bps i64) (r-bps i64)
+                           (frame-ms i64) (max-ms i64)
+                           (yaw-x100 i64) (pitch-x100 i64)
+                           (zoom-x100 i64) (fov-x100 i64)
+                           (note-vi str) (note-en str)) -> str
+    (let ((pin-err (cp-valid-pin-bps u-bps v-bps r-bps frame-ms max-ms)))
+      (cond
+        ((fx> pin-err 0)
+         (cat "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":" (cat (str pin-err) "}")))
+        ((or (fx< part-id -1) (fx> part-id 30))
+         "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":7}")
+        ((or (fx< zoom-x100 25) (fx> zoom-x100 400) (fx< fov-x100 1500) (fx> fov-x100 12000))
+         "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":8}")
+        ((or (cp-has-leak note-vi) (cp-has-leak note-en))
+         "{\"ok\":false,\"schema\":\"pipe.patch.v2\",\"errorCode\":9}")
+        (t
+         (let* ((p1 (cat "{\"ok\":true,\"schema\":\"pipe.patch.v2\",\"partId\":" (str part-id)))
+                (p2 (cat ",\"frameMs\":" (str frame-ms)))
+                (p3 (cat ",\"pin\":{\"uBps\":" (str u-bps)))
+                (p4 (cat ",\"vBps\":" (str v-bps)))
+                (p5 (cat ",\"rBps\":" (str r-bps)))
+                (p6 (cat "},\"camera\":{\"yawX100\":" (str yaw-x100)))
+                (p7 (cat ",\"pitchX100\":" (str pitch-x100)))
+                (p8 (cat ",\"zoomX100\":" (str zoom-x100)))
+                (p9 (cat ",\"fovX100\":" (str fov-x100)))
+                (p10 (cat "},\"noteVi\":\"" (cp-json-escape note-vi)))
+                (p11 (cat "\",\"noteEn\":\"" (cat (cp-json-escape note-en) "\"}"))))
+           (cat (cat (cat (cat p1 p2) (cat p3 p4))
+                     (cat (cat p5 p6) (cat p7 p8)))
+                (cat (cat p9 p10) p11))))))))
