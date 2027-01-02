@@ -1,0 +1,160 @@
+;;; alien/lib/rulb_zip_manifest_leaf.aln -- Pure-Alien manifest / ZIP entry & zero-leak validator leaf
+;;; Strict pure library (--strict-types --caps none, zero IO, zero FFI, zero imports).
+;;; Ref: AIKitLLC/aikit-comic-pages#2, #8, #12 & AIKitLLC/lumilink-be#8033.
+
+(module rulb_zip_manifest_leaf
+  (export max-zip-entry-name-len max-zip-entries max-zip-total-bytes
+          max-zip-single-entry-bytes max-crc32-val
+          validate-entry-name find-duplicate-entry has-duplicate-entry?
+          scan-leak-code is-text-clean? valid-crc32?
+          validate-zip-budget validate-manifest-entry)
+
+  ;; -------------------- Budget Policy Constants --------------------
+  (def max-zip-entry-name-len () -> i64 256)
+  (def max-zip-entries () -> i64 256)
+  (def max-zip-total-bytes () -> i64 16777216)
+  (def max-zip-single-entry-bytes () -> i64 8388608)
+  (def max-crc32-val () -> i64 4294967295)
+
+  ;; -------------------- String Helpers --------------------
+  (def- rz-contains-at? ((s str) (pat str) (i i64) (np i64)) -> bool
+    (equal (sub s i (fx+ i np)) pat))
+
+  (def- rz-find-sub-loop ((s str) (pat str) (i i64) (lim i64) (np i64)) -> i64
+    (cond
+      ((fx> i lim) -1)
+      ((rz-contains-at? s pat i np) i)
+      (t (rz-find-sub-loop s pat (fx+ i 1) lim np))))
+
+  (def- rz-contains? ((s str) (pat str)) -> bool
+    (let ((ns (len s)) (np (len pat)))
+      (if (or (fx= np 0) (fx< ns np))
+        nil
+        (fx>= (rz-find-sub-loop s pat 0 (fx- ns np) np) 0))))
+
+  ;; Scans for forbidden bytes: backslash(92), NUL(0), control(<32), DEL(127)
+  (def- rz-has-bad-byte-loop ((s str) (i i64) (n i64)) -> bool
+    (if (fx>= i n)
+      nil
+      (let ((b (fxand (byte s i) 255)))
+        (if (or (fx= b 92) (fx< b 32) (fx= b 127))
+          t
+          (rz-has-bad-byte-loop s (fx+ i 1) n)))))
+
+  (def- rz-has-colon-loop ((s str) (i i64) (n i64)) -> bool
+    (cond
+      ((fx>= i n) nil)
+      ((fx= (fxand (byte s i) 255) 58) t)
+      (t (rz-has-colon-loop s (fx+ i 1) n))))
+
+  ;; Checks path segments split by '/' (byte 47)
+  ;; Returns 0=OK, 4=traversal(".."), 5=empty or "." segment
+  (def- rz-check-segment ((seg str)) -> i64
+    (cond
+      ((fx= (len seg) 0) 5)
+      ((equal seg ".") 5)
+      ((equal seg "..") 4)
+      (t 0)))
+
+  (def- rz-find-slash ((s str) (i i64) (n i64)) -> i64
+    (cond
+      ((fx>= i n) -1)
+      ((fx= (fxand (byte s i) 255) 47) i)
+      (t (rz-find-slash s (fx+ i 1) n))))
+
+  (def- rz-check-segments-loop ((s str) (pos i64) (n i64)) -> i64
+    (let ((sl (rz-find-slash s pos n)))
+      (if (fx< sl 0)
+        (rz-check-segment (sub s pos n))
+        (let ((rc (rz-check-segment (sub s pos sl))))
+          (if (not (fx= rc 0))
+            rc
+            (rz-check-segments-loop s (fx+ sl 1) n))))))
+
+  ;; -------------------- Entry Name Validation --------------------
+  ;; Returns:
+  ;;   0 = valid relative POSIX path
+  ;;   1 = empty or exceeds max length (256)
+  ;;   2 = absolute path (leading '/')
+  ;;   3 = backslash, NUL, or control/DEL character
+  ;;   4 = path traversal segment ("..")
+  ;;   5 = empty ("//", trailing "/") or dot (".") segment
+  ;;   6 = colon (":") drive/scheme separator
+  (def validate-entry-name ((name str)) -> i64
+    (let ((n (len name)))
+      (cond
+        ((or (fx= n 0) (fx> n 256)) 1)
+        ((fx= (fxand (byte name 0) 255) 47) 2)
+        ((rz-has-bad-byte-loop name 0 n) 3)
+        ((rz-has-colon-loop name 0 n) 6)
+        (t (rz-check-segments-loop name 0 n)))))
+
+  ;; -------------------- Duplicate Entry Detection --------------------
+  (def- rz-in-list? ((target str) (xs (list str))) -> bool
+    (cond
+      ((null xs) nil)
+      ((equal target (car xs)) t)
+      (t (rz-in-list? target (cdr xs)))))
+
+  (def find-duplicate-entry ((names (list str))) -> str
+    (if (null names)
+      ""
+      (let ((head (car names))
+            (tail (cdr names)))
+        (if (rz-in-list? head tail)
+          head
+          (find-duplicate-entry tail)))))
+
+  (def has-duplicate-entry? ((names (list str))) -> bool
+    (fx> (len (find-duplicate-entry names)) 0))
+
+  ;; -------------------- Zero-Leak Hygiene Check --------------------
+  ;; Returns 0=clean, 1=/Users/, 2=ghp_, 3=github_pat_, 4=sk-, 5=AIza, 6=Bearer
+  (def scan-leak-code ((text str)) -> i64
+    (cond
+      ((rz-contains? text "/Users/") 1)
+      ((rz-contains? text "ghp_") 2)
+      ((rz-contains? text "github_pat_") 3)
+      ((rz-contains? text "sk-") 4)
+      ((rz-contains? text "AIza") 5)
+      ((rz-contains? text "Bearer ") 6)
+      (t 0)))
+
+  (def is-text-clean? ((text str)) -> bool
+    (fx= (scan-leak-code text) 0))
+
+  ;; -------------------- CRC32 & Entry Budget Bounds --------------------
+  (def valid-crc32? ((crc i64)) -> bool
+    (and (fx>= crc 0) (fx<= crc 4294967295)))
+
+  ;; Returns:
+  ;;   0 = OK
+  ;;   1 = invalid entry count (<= 0 or > 256)
+  ;;   2 = invalid total bytes (<= 0 or > 16777216)
+  ;;   3 = invalid max single entry bytes (<= 0, > 8388608, or > total-bytes)
+  ;;   4 = invalid crc32 (< 0 or > 4294967295)
+  (def validate-zip-budget ((entry-count i64) (total-bytes i64) (max-entry-bytes i64) (crc32-val i64)) -> i64
+    (cond
+      ((or (fx<= entry-count 0) (fx> entry-count 256)) 1)
+      ((or (fx<= total-bytes 0) (fx> total-bytes 16777216)) 2)
+      ((or (fx<= max-entry-bytes 0) (fx> max-entry-bytes 8388608) (fx> max-entry-bytes total-bytes)) 3)
+      ((not (valid-crc32? crc32-val)) 4)
+      (t 0)))
+
+  ;; -------------------- Combined Manifest Entry Gate --------------------
+  ;; Returns:
+  ;;   0 = OK
+  ;;   1..6 = validate-entry-name failure
+  ;;   10 = invalid byte-len (< 0 or > 8388608)
+  ;;   11 = invalid crc32
+  ;;   21..26 = 20 + scan-leak-code (when is-text is true)
+  (def validate-manifest-entry ((name str) (byte-len i64) (crc32-val i64) (is-text bool) (content str)) -> i64
+    (let ((nrc (validate-entry-name name)))
+      (cond
+        ((not (fx= nrc 0)) nrc)
+        ((or (fx< byte-len 0) (fx> byte-len 8388608)) 10)
+        ((not (valid-crc32? crc32-val)) 11)
+        (is-text
+         (let ((lk (scan-leak-code content)))
+           (if (fx= lk 0) 0 (fx+ 20 lk))))
+        (t 0)))))
