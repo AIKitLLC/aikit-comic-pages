@@ -65,7 +65,9 @@ jobs:
           "$HOME/.alien/bin/alien-fmt" --check \
             alien/iso_diorama.aln alien/pit_iso_diorama_test.aln alien/comic_render_wasm.aln \
             alien/lib/statemachine/statemachine.aln alien/lib/statemachine/pit_statemachine_test.aln \
-            alien/lib/tilelod/tilelod.aln alien/lib/tilelod/pit_tilelod_test.aln
+            alien/lib/tilelod/tilelod.aln alien/lib/tilelod/pit_tilelod_test.aln \
+            alien/lib/skel2d_ik_leaf.aln alien/lib/reader_pacing_leaf.aln \
+            alien/skel2d_pacing_wasm.aln alien/tests/wave6_comic_leaves_test.aln
           "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
             --lib-dir alien --lib-dir "$HOME/.alien/lib" \
             --file alien/iso_diorama.aln
@@ -75,7 +77,18 @@ jobs:
           "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
             --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
             --file alien/lib/tilelod/tilelod.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/skel2d_ik_leaf.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/reader_pacing_leaf.aln
           mkdir -p build
+          "$HOME/.alien/bin/alien" -O1 --strict-types \
+            --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
+            --file alien/tests/wave6_comic_leaves_test.aln --bin build/wave6-comic-leaves-test
+          ./build/wave6-comic-leaves-test
+          ./build/wave6-comic-leaves-test --gc-size 65536
           "$HOME/.alien/bin/alien" -O1 --strict-types \
             --lib-dir alien --lib-dir "$HOME/.alien/lib" \
             --file alien/pit_iso_diorama_test.aln --bin build/pit-iso-diorama-test
@@ -148,6 +161,17 @@ jobs:
           set -euo pipefail
           node scripts/diorama_wasm_test.mjs
           node scripts/statemachine_tilelod_test.mjs
+
+      - name: Verify lazy-loaded 0-import skel2d_pacing.wasm (< 32 KB) & ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O1 --lib \
+            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 4 \
+            --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
+            --file alien/skel2d_pacing_wasm.aln --out-obj /tmp/ci_skel2d_pacing.wasm
+          node scripts/skel2d_pacing_wasm_bench.mjs --wasm /tmp/ci_skel2d_pacing.wasm
+          node scripts/skel2d_pacing_wasm_bench.mjs
 
       - name: Compile-check Pure-Alien pack_tay_du_ky.aln
         shell: bash

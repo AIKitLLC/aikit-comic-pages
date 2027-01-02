@@ -1,0 +1,191 @@
+;;; alien/lib/reader_pacing_leaf.aln -- Pure-Alien (--caps none) Webtoon/KDP Pacing Analytics Leaf
+;;; Zero external imports, zero FFI, 100% deterministic integer/bps arithmetic.
+;;; Covers:
+;;;   1. Vertical-scroll panel cadence scorer (panel height, gutter rhythm, text density)
+;;;   2. Viewport dwell/retention bucket accumulator (0=skip..4=idle)
+;;;   3. Cliffhanger beat scorer (hard 0 floor on leak)
+;;;   4. Zero-PII deterministic local reader telemetry digest (FNV-1a-32 masked to 31-bit)
+
+(module reader_pacing_leaf
+  (export min-panel-height
+          max-panel-height
+          min-viewport-height
+          max-viewport-height
+          max-gutter-px
+          max-dwell-ms
+          validate-panel-metrics
+          score-panel-cadence-bps
+          dwell-bucket-index
+          accumulate-retention-bps
+          score-cliffhanger-beat-bps
+          telemetry-digest-u31
+          eval-pacing-packed
+          unpack-pacing-bucket
+          unpack-pacing-cadence
+          unpack-pacing-cliffhanger)
+
+  ;; -------------------- Hard Bounds --------------------
+  (def min-panel-height () -> i64 64)
+  (def max-panel-height () -> i64 8000)
+  (def min-viewport-height () -> i64 320)
+  (def max-viewport-height () -> i64 4096)
+  (def max-gutter-px () -> i64 1200)
+  (def max-dwell-ms () -> i64 3600000)
+
+  ;; -------------------- Internal Helpers --------------------
+  (def- clamp-i64 ((x i64) (lo i64) (hi i64)) -> i64
+    (cond
+      ((fx< x lo) lo)
+      ((fx> x hi) hi)
+      (t x)))
+
+  (def- band-score ((val i64) (lo i64) (hi i64) (max-pts i64) (falloff i64)) -> i64
+    (cond
+      ((and (fx>= val lo) (fx<= val hi)) max-pts)
+      ((fx< val lo)
+       (let* ((d (fx- lo val))
+              (pen (fx/ (fx* d max-pts) falloff)))
+         (clamp-i64 (fx- max-pts pen) 0 max-pts)))
+      (t
+       (let* ((d (fx- val hi))
+              (pen (fx/ (fx* d max-pts) falloff)))
+         (clamp-i64 (fx- max-pts pen) 0 max-pts)))))
+
+  ;; -------------------- Panel Metric Validation --------------------
+  ;; Error codes:
+  ;;   0 = OK
+  ;;  -1 = panel-h out of [64..8000]
+  ;;  -2 = gutter-px out of [0..1200]
+  ;;  -3 = viewport-h out of [320..4096]
+  ;;  -4 = text-density-bps out of [0..10000]
+  (def validate-panel-metrics ((panel-h i64) (gutter-px i64) (viewport-h i64) (text-density-bps i64)) -> i64
+    (cond
+      ((or (fx< panel-h 64) (fx> panel-h 8000)) -1)
+      ((or (fx< gutter-px 0) (fx> gutter-px 1200)) -2)
+      ((or (fx< viewport-h 320) (fx> viewport-h 4096)) -3)
+      ((or (fx< text-density-bps 0) (fx> text-density-bps 10000)) -4)
+      (t 0)))
+
+  ;; -------------------- Vertical-Scroll Panel Cadence --------------------
+  ;; Weights: height-ratio 3500 + gutter-ratio 2500 + text-density 4000 = 10000 bps.
+  (def score-panel-cadence-bps ((panel-h i64) (gutter-px i64) (viewport-h i64)
+                                (text-density-bps i64) (is-spread i64)) -> i64
+    (let ((vrc (validate-panel-metrics panel-h gutter-px viewport-h text-density-bps)))
+      (cond
+        ((not (fx= vrc 0)) vrc)
+        ((and (not (fx= is-spread 0)) (not (fx= is-spread 1))) -5)
+        (t
+         (let* ((h-ratio (fx/ (fx* panel-h 10000) viewport-h))
+                (g-ratio (fx/ (fx* gutter-px 10000) viewport-h))
+                (h-lo (if (fx= is-spread 1) 7000 4000))
+                (h-hi (if (fx= is-spread 1) 16000 11500))
+                (h-pts (band-score h-ratio h-lo h-hi 3500 5000))
+                (g-pts (band-score g-ratio 600 2200 2500 2000))
+                (t-pts (band-score text-density-bps 2500 6500 4000 3500)))
+           (clamp-i64 (fx+ (fx+ h-pts g-pts) t-pts) 0 10000))))))
+
+  ;; -------------------- Dwell & Retention Buckets --------------------
+  ;; 0=skip (<500ms), 1=skim (500..1999ms), 2=read (2000..7999ms),
+  ;; 3=linger (8000..24999ms), 4=idle (>=25000ms), -1=invalid
+  (def dwell-bucket-index ((dwell-ms i64)) -> i64
+    (cond
+      ((or (fx< dwell-ms 0) (fx> dwell-ms 3600000)) -1)
+      ((fx< dwell-ms 500) 0)
+      ((fx< dwell-ms 2000) 1)
+      ((fx< dwell-ms 8000) 2)
+      ((fx< dwell-ms 25000) 3)
+      (t 4)))
+
+  (def accumulate-retention-bps ((b0 i64) (b1 i64) (b2 i64) (b3 i64) (b4 i64)) -> i64
+    (cond
+      ((or (fx< b0 0) (fx< b1 0) (fx< b2 0) (fx< b3 0) (fx< b4 0)) -1)
+      (t
+       (let ((total (fx+ (fx+ (fx+ b0 b1) (fx+ b2 b3)) b4)))
+         (if (fx= total 0)
+           0
+           (let ((wsum (fx+ (fx+ (fx* b1 3500) (fx* b2 10000))
+                            (fx+ (fx* b3 9000) (fx* b4 2500)))))
+             (clamp-i64 (fx/ wsum total) 0 10000)))))))
+
+  ;; -------------------- Cliffhanger Beat Scorer --------------------
+  ;; Returns 0..10000 bps; hard 0 floor when leak-count > 0.
+  (def score-cliffhanger-beat-bps ((reveal-bps i64) (tension-delta-bps i64)
+                                   (end-gutter-bps i64) (has-hook i64)
+                                   (is-episode-end i64) (leak-count i64)) -> i64
+    (cond
+      ((fx< leak-count 0) -1)
+      ((or (fx< reveal-bps 0) (fx> reveal-bps 10000)) -2)
+      ((or (fx< tension-delta-bps -10000) (fx> tension-delta-bps 10000)) -3)
+      ((or (fx< end-gutter-bps 0) (fx> end-gutter-bps 5000)) -4)
+      ((or (and (not (fx= has-hook 0)) (not (fx= has-hook 1)))
+           (and (not (fx= is-episode-end 0)) (not (fx= is-episode-end 1)))) -5)
+      ((fx> leak-count 0) 0)
+      (t
+       (let* ((rev-pts (fx/ (fx* reveal-bps 35) 100))
+              (pos-t (if (fx> tension-delta-bps 0) tension-delta-bps 0))
+              (ten-pts (fx/ (fx* pos-t 30) 100))
+              (gut-pts (band-score end-gutter-bps 1000 2800 1500 1500))
+              (hook-pts (if (fx= has-hook 1) 1500 0))
+              (ep-pts (if (fx= is-episode-end 1) 500 0)))
+         (clamp-i64 (fx+ (fx+ (fx+ rev-pts ten-pts) gut-pts) (fx+ hook-pts ep-pts)) 0 10000)))))
+
+  ;; -------------------- Zero-PII Local Telemetry Digest --------------------
+  ;; Pure FNV-1a-32 mixing over integer summary counts (no strings, no PII, masked to 31-bit non-negative).
+  (def- fnv-step ((h i64) (v i64)) -> i64
+    (let* ((b0 (fxand (fxxor h (fxand v 255)) 4294967295))
+           (h0 (fxand (fx* b0 16777619) 4294967295))
+           (b1 (fxand (fxxor h0 (fxand (fxshr v 8) 255)) 4294967295))
+           (h1 (fxand (fx* b1 16777619) 4294967295))
+           (b2 (fxand (fxxor h1 (fxand (fxshr v 16) 255)) 4294967295))
+           (h2 (fxand (fx* b2 16777619) 4294967295))
+           (b3 (fxand (fxxor h2 (fxand (fxshr v 24) 255)) 4294967295)))
+      (fxand (fx* b3 16777619) 4294967295)))
+
+  (def telemetry-digest-u31 ((chapter-id i64) (panel-count i64)
+                             (b0 i64) (b1 i64) (b2 i64) (b3 i64) (b4 i64)
+                             (cadence-bps i64) (cliff-bps i64)) -> i64
+    (cond
+      ((or (fx< chapter-id 0) (fx< panel-count 0)
+           (fx< b0 0) (fx< b1 0) (fx< b2 0) (fx< b3 0) (fx< b4 0)
+           (fx< cadence-bps 0) (fx> cadence-bps 10000)
+           (fx< cliff-bps 0) (fx> cliff-bps 10000))
+       -1)
+      (t
+       (let* ((h0 2166136261)
+              (h1 (fnv-step h0 chapter-id))
+              (h2 (fnv-step h1 panel-count))
+              (h3 (fnv-step h2 b0))
+              (h4 (fnv-step h3 b1))
+              (h5 (fnv-step h4 b2))
+              (h6 (fnv-step h5 b3))
+              (h7 (fnv-step h6 b4))
+              (h8 (fnv-step h7 cadence-bps))
+              (h9 (fnv-step h8 cliff-bps)))
+         (fxand h9 2147483647)))))
+
+  ;; -------------------- Packed Zero-Alloc WASM Fast Path --------------------
+  ;; Packs (bucket:3b | cadence_div2:13b | cliff_div2:13b) into non-negative 29-bit i32.
+  (def eval-pacing-packed ((panel-h i64) (gutter-px i64) (viewport-h i64)
+                           (text-density-bps i64) (is-spread i64) (dwell-ms i64)
+                           (reveal-bps i64) (tension-delta-bps i64) (end-gutter-bps i64)
+                           (has-hook i64) (is-episode-end i64) (leak-count i64)) -> i64
+    (let ((cad (score-panel-cadence-bps panel-h gutter-px viewport-h text-density-bps is-spread))
+          (bkt (dwell-bucket-index dwell-ms))
+          (clf (score-cliffhanger-beat-bps reveal-bps tension-delta-bps end-gutter-bps has-hook is-episode-end leak-count)))
+      (cond
+        ((fx< cad 0) cad)
+        ((fx< bkt 0) -6)
+        ((fx< clf 0) clf)
+        (t
+         (fxor (fxand bkt 7)
+               (fxor (fxshl (fxshr cad 1) 3)
+                     (fxshl (fxshr clf 1) 16)))))))
+
+  (def unpack-pacing-bucket ((packed i64)) -> i64
+    (fxand packed 7))
+
+  (def unpack-pacing-cadence ((packed i64)) -> i64
+    (fxshl (fxand (fxshr packed 3) 8191) 1))
+
+  (def unpack-pacing-cliffhanger ((packed i64)) -> i64
+    (fxshl (fxand (fxshr packed 16) 8191) 1)))

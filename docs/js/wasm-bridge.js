@@ -7,6 +7,8 @@ let rulInitPromise = null;
 let rulModule = null;
 let comicWasmPromise = null;
 let comicExports = null;
+let skel2dPacingPromise = null;
+let skel2dPacingExports = null;
 
 export async function ensureRulWasm() {
   if (rulModule) return rulModule;
@@ -44,6 +46,134 @@ export async function ensureComicWasm() {
     })();
   }
   return comicWasmPromise;
+}
+
+/**
+ * Lazy-loads the dedicated 0-import, < 32 KB `skel2d_pacing.wasm` leaf module.
+ * Never loaded during initial page boot unless a caller invokes IK/sway/pacing analytics.
+ */
+export async function ensureSkel2dPacingWasm() {
+  if (skel2dPacingExports) return skel2dPacingExports;
+  if (!skel2dPacingPromise) {
+    skel2dPacingPromise = (async () => {
+      const wasmUrl = new URL("../wasm/skel2d_pacing.wasm", import.meta.url);
+      let instance;
+      if (wasmUrl.protocol === "file:" || typeof fetch !== "function") {
+        const fs = await import("node:fs/promises");
+        const bytes = await fs.readFile(wasmUrl);
+        instance = (await WebAssembly.instantiate(bytes, {})).instance;
+      } else if (WebAssembly.instantiateStreaming) {
+        try {
+          const res = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+          instance = res.instance;
+        } catch {
+          const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+          instance = (await WebAssembly.instantiate(bytes, {})).instance;
+        }
+      } else {
+        const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+        instance = (await WebAssembly.instantiate(bytes, {})).instance;
+      }
+      skel2dPacingExports = instance.exports;
+      return skel2dPacingExports;
+    })();
+  }
+  return skel2dPacingPromise;
+}
+
+/**
+ * Deterministic 2-bone analytical IK solver (plus optional FK/sway via direct exports).
+ * Returns `{ ok, status, shoulderRad, elbowRad, endX, endY, elapsedMs }`.
+ */
+export async function solveSkel2dIk(l1, l2, tx, ty, bendDir = 1) {
+  const ex = await ensureSkel2dPacingWasm();
+  const allocFn = ex.alien_wasm_alloc;
+  const freeFn = ex.alien_wasm_free;
+  const outPtr = allocFn(32);
+  const t0 = performance.now();
+  try {
+    const status = ex.skel2d_solve_ik(l1, l2, tx, ty, bendDir, outPtr);
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    if (status < 0) {
+      return { ok: false, status, shoulderRad: 0, elbowRad: 0, endX: 0, endY: 0, elapsedMs };
+    }
+    const vals = new Float64Array(ex.memory.buffer.slice(outPtr, outPtr + 32));
+    return {
+      ok: true,
+      status,
+      shoulderRad: vals[0],
+      elbowRad: vals[1],
+      endX: vals[2],
+      endY: vals[3],
+      elapsedMs,
+    };
+  } finally {
+    freeFn(outPtr, 32);
+  }
+}
+
+/**
+ * Deterministic vertical-scroll panel cadence, dwell retention bucket, cliffhanger beat scorer,
+ * and optional zero-PII telemetry digest via lazy-loaded `skel2d_pacing.wasm`.
+ */
+export async function evalReaderPacing({
+  panelH,
+  gutterPx,
+  viewportH,
+  textDensityBps,
+  isSpread = 0,
+  dwellMs = 3000,
+  revealBps = 0,
+  tensionDeltaBps = 0,
+  endGutterBps = 1200,
+  hasHook = 0,
+  isEpisodeEnd = 0,
+  leakCount = 0,
+  chapterId = 0,
+  panelCount = 1,
+  buckets = null,
+}) {
+  const ex = await ensureSkel2dPacingWasm();
+  const t0 = performance.now();
+  const cadenceBps = ex.pacing_score_cadence_bps(panelH, gutterPx, viewportH, textDensityBps, isSpread ? 1 : 0);
+  const dwellBucket = ex.pacing_dwell_bucket(dwellMs);
+  const cliffhangerBps = ex.pacing_cliffhanger_bps(
+    revealBps,
+    tensionDeltaBps,
+    endGutterBps,
+    hasHook ? 1 : 0,
+    isEpisodeEnd ? 1 : 0,
+    leakCount
+  );
+  let retentionBps = 0;
+  let telemetryDigest = 0;
+  if (Array.isArray(buckets) && buckets.length === 5) {
+    retentionBps = ex.pacing_retention_bps(buckets[0], buckets[1], buckets[2], buckets[3], buckets[4]);
+    if (cadenceBps >= 0 && cliffhangerBps >= 0) {
+      telemetryDigest = ex.pacing_telemetry_digest(
+        chapterId,
+        panelCount,
+        buckets[0],
+        buckets[1],
+        buckets[2],
+        buckets[3],
+        buckets[4],
+        cadenceBps,
+        cliffhangerBps
+      );
+    }
+  }
+  const elapsedMs = Number((performance.now() - t0).toFixed(4));
+  const ok = cadenceBps >= 0 && dwellBucket >= 0 && cliffhangerBps >= 0 && retentionBps >= 0 && telemetryDigest >= 0;
+  return {
+    ok,
+    cadenceBps,
+    dwellBucket,
+    cliffhangerBps,
+    retentionBps,
+    telemetryDigest,
+    elapsedMs,
+  };
 }
 
 /**
