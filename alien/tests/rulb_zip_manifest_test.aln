@@ -1,0 +1,114 @@
+;;; alien/tests/rulb_zip_manifest_test.aln -- Unit + mutation-killing tests for rulb_zip_manifest_leaf.aln
+;;; Tests entry-name validation, duplicate detection, zero-leak scanning, CRC32 & ZIP budgets
+;;; under default GC and --gc-size 65536.
+
+(import rulb_zip_manifest_leaf :as rzm)
+
+(def- fail ((msg str)) -> i64 !io
+  (print (cat "FAIL: " msg))
+  1)
+
+(def- repeat-char ((ch i64) (n i64) (sb !strbuf)) -> !strbuf
+  (if (fx<= n 0)
+    sb
+    (repeat-char ch (fx- n 1) (strbuf-push-byte! sb ch))))
+
+(def- make-str ((ch i64) (n i64)) -> str
+  (strbuf-to-str (repeat-char ch n (strbuf-new n))))
+
+(def- test-rulb-zip-manifest () -> i64 !io
+  (let ((s256 (make-str 97 256))
+        (s257 (make-str 97 257))
+        (nul-name (strbuf-to-str (strbuf-push-byte! (strbuf-push-str! (strbuf-new 8) "a") 0)))
+        (del-name (strbuf-to-str (strbuf-push-byte! (strbuf-push-str! (strbuf-new 8) "a") 127)))
+        (ctrl-name (strbuf-to-str (strbuf-push-byte! (strbuf-push-str! (strbuf-new 8) "a") 31)))
+        (u-leak (cat "/Use" "rs/alice/file"))
+        (g-leak (cat "gh" "p_1234567890"))
+        (p-leak (cat "github_" "pat_abcdef"))
+        (s-leak (cat "sk" "-abcdef12345"))
+        (a-leak (cat "AI" "zaSyDummy"))
+        (b-leak (cat "Bea" "rer token")))
+    (cond
+      ;; Policy constants
+      ((not (fx= (rzm/max-zip-entry-name-len) 256)) (fail "max name len"))
+      ((not (fx= (rzm/max-zip-entries) 256)) (fail "max entries"))
+      ((not (fx= (rzm/max-zip-total-bytes) 16777216)) (fail "max total"))
+      ((not (fx= (rzm/max-zip-single-entry-bytes) 8388608)) (fail "max single"))
+      ((not (fx= (rzm/max-crc32-val) 4294967295)) (fail "max crc32"))
+
+      ;; Entry name validation (all branches + exact 256/257 boundary)
+      ((not (fx= (rzm/validate-entry-name "manifest.json") 0)) (fail "name manifest"))
+      ((not (fx= (rzm/validate-entry-name "a b.json") 0)) (fail "name space 32 ok"))
+      ((not (fx= (rzm/validate-entry-name "scenes/ch1/scene_01.pipe") 0)) (fail "name nested"))
+      ((not (fx= (rzm/validate-entry-name s256) 0)) (fail "name len 256"))
+      ((not (fx= (rzm/validate-entry-name s257) 1)) (fail "name len 257"))
+      ((not (fx= (rzm/validate-entry-name "") 1)) (fail "name empty"))
+      ((not (fx= (rzm/validate-entry-name "/abs/path.json") 2)) (fail "name abs"))
+      ((not (fx= (rzm/validate-entry-name "a\\b.json") 3)) (fail "name backslash"))
+      ((not (fx= (rzm/validate-entry-name nul-name) 3)) (fail "name nul"))
+      ((not (fx= (rzm/validate-entry-name ctrl-name) 3)) (fail "name ctrl 31"))
+      ((not (fx= (rzm/validate-entry-name del-name) 3)) (fail "name del 127"))
+      ((not (fx= (rzm/validate-entry-name "..") 4)) (fail "name dotdot"))
+      ((not (fx= (rzm/validate-entry-name "../secret.json") 4)) (fail "name ../"))
+      ((not (fx= (rzm/validate-entry-name "scenes/../secret.json") 4)) (fail "name /../"))
+      ((not (fx= (rzm/validate-entry-name "scenes/..") 4)) (fail "name /.."))
+      ((not (fx= (rzm/validate-entry-name ".") 5)) (fail "name dot"))
+      ((not (fx= (rzm/validate-entry-name "./a.json") 5)) (fail "name ./"))
+      ((not (fx= (rzm/validate-entry-name "a//b.json") 5)) (fail "name //"))
+      ((not (fx= (rzm/validate-entry-name "dir/") 5)) (fail "name trailing /"))
+      ((not (fx= (rzm/validate-entry-name "C:foo.json") 6)) (fail "name colon"))
+
+      ;; Duplicate entry detection
+      ((rzm/has-duplicate-entry? nil) (fail "dup nil"))
+      ((rzm/has-duplicate-entry? (list "a.json" "b.pipe" "c.png")) (fail "dup distinct"))
+      ((not (rzm/has-duplicate-entry? (list "a.json" "b.pipe" "b.pipe"))) (fail "dup found"))
+      ((not (equal (rzm/find-duplicate-entry (list "x" "y" "x")) "x")) (fail "find dup name"))
+
+      ;; Zero-leak scanner (all 6 classes + clean + short + exact end-of-string)
+      ((not (rzm/is-text-clean? "clean story payload")) (fail "clean text"))
+      ((not (rzm/is-text-clean? "ab")) (fail "clean short"))
+      ((not (fx= (rzm/scan-leak-code (cat "x" u-leak)) 1)) (fail "leak users tail"))
+      ((not (fx= (rzm/scan-leak-code u-leak) 1)) (fail "leak users"))
+      ((not (fx= (rzm/scan-leak-code (cat "ok " (cat "AI" "za"))) 5)) (fail "leak aiza exact end"))
+      ((not (fx= (rzm/scan-leak-code g-leak) 2)) (fail "leak ghp"))
+      ((not (fx= (rzm/scan-leak-code p-leak) 3)) (fail "leak github_pat"))
+      ((not (fx= (rzm/scan-leak-code s-leak) 4)) (fail "leak sk"))
+      ((not (fx= (rzm/scan-leak-code a-leak) 5)) (fail "leak aiza"))
+      ((not (fx= (rzm/scan-leak-code b-leak) 6)) (fail "leak bearer"))
+      ((rzm/is-text-clean? b-leak) (fail "not clean bearer"))
+
+      ;; CRC32 boundaries
+      ((rzm/valid-crc32? -1) (fail "crc -1"))
+      ((not (rzm/valid-crc32? 0)) (fail "crc 0"))
+      ((not (rzm/valid-crc32? 4294967295)) (fail "crc max"))
+      ((rzm/valid-crc32? 4294967296) (fail "crc max+1"))
+
+      ;; ZIP budget boundaries (one-param-at-a-time invalidation)
+      ((not (fx= (rzm/validate-zip-budget 1 1 1 0) 0)) (fail "budget min"))
+      ((not (fx= (rzm/validate-zip-budget 256 16777216 8388608 4294967295) 0)) (fail "budget max"))
+      ((not (fx= (rzm/validate-zip-budget 0 100 50 1) 1)) (fail "budget count 0"))
+      ((not (fx= (rzm/validate-zip-budget 257 100 50 1) 1)) (fail "budget count 257"))
+      ((not (fx= (rzm/validate-zip-budget 2 0 50 1) 2)) (fail "budget total 0"))
+      ((not (fx= (rzm/validate-zip-budget 2 16777217 50 1) 2)) (fail "budget total max+1"))
+      ((not (fx= (rzm/validate-zip-budget 2 100 0 1) 3)) (fail "budget single 0"))
+      ((not (fx= (rzm/validate-zip-budget 2 16777216 8388609 1) 3)) (fail "budget single max+1"))
+      ((not (fx= (rzm/validate-zip-budget 2 100 101 1) 3)) (fail "budget single > total"))
+      ((not (fx= (rzm/validate-zip-budget 2 100 50 -1) 4)) (fail "budget crc -1"))
+      ((not (fx= (rzm/validate-zip-budget 2 100 50 4294967296) 4)) (fail "budget crc max+1"))
+
+      ;; Combined manifest entry gate
+      ((not (fx= (rzm/validate-manifest-entry "manifest.json" 0 0 t "{\"ok\":true}") 0)) (fail "entry min ok"))
+      ((not (fx= (rzm/validate-manifest-entry "art.png" 8388608 4294967295 nil u-leak) 0)) (fail "entry bin skips leak"))
+      ((not (fx= (rzm/validate-manifest-entry "../bad.json" 10 1 t "ok") 4)) (fail "entry bad name"))
+      ((not (fx= (rzm/validate-manifest-entry "a.json" -1 1 t "ok") 10)) (fail "entry len -1"))
+      ((not (fx= (rzm/validate-manifest-entry "a.json" 8388609 1 t "ok") 10)) (fail "entry len max+1"))
+      ((not (fx= (rzm/validate-manifest-entry "a.json" 10 -1 t "ok") 11)) (fail "entry bad crc"))
+      ((not (fx= (rzm/validate-manifest-entry "a.json" 10 1 t u-leak) 21)) (fail "entry leak 21"))
+      ((not (fx= (rzm/validate-manifest-entry "a.json" 10 1 t b-leak) 26)) (fail "entry leak 26"))
+
+      (t 0))))
+
+(def xa-cli-main () -> i64 !io
+  (if (fx= (test-rulb-zip-manifest) 0)
+    (progn (print "RULB_ZIP_MANIFEST_TEST_PASS") 0)
+    1))
