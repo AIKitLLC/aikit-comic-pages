@@ -1,0 +1,34 @@
+;;; alien/lib/tilelod/bench_tilelod.aln -- Native perf benchmark (1280x720, 32x32 tiles, 32 dirty rects)
+;;; Run with /usr/bin/time -l to measure peak RSS and exact latency.
+
+(import tilelod :as tl)
+
+(def- push-i32-le ((sb !strbuf) (v i64)) -> !strbuf
+  (let ((u (if (fx< v 0) (fx+ v 4294967296) v)))
+    (strbuf-push-byte!
+      (strbuf-push-byte!
+        (strbuf-push-byte!
+          (strbuf-push-byte! sb (fxand u 255))
+          (fxand (fxshr u 8) 255))
+        (fxand (fxshr u 16) 255))
+      (fxand (fxshr u 24) 255))))
+
+(def- pack-32-rects-loop ((i i64) (sb !strbuf)) -> str
+  (if (fx>= i 32)
+    (strbuf-to-str sb)
+    (let ((x (fx* (fxand i 7) 128))
+          (y (fx* (fxshr i 3) 144)))
+      (pack-32-rects-loop (fx+ i 1)
+        (push-i32-le (push-i32-le (push-i32-le (push-i32-le sb x) y) 48) 48)))))
+
+(def- bench-loop ((rem i64) (rbuf str) (acc i64)) -> i64
+  (if (fx<= rem 0)
+    acc
+    (let ((pk (tl/plan-dirty-bytes-packed 1280 720 32 rbuf 32 420 280 t 16667 20 500)))
+      (bench-loop (fx- rem 1) rbuf (fx+ acc (tl/unpack-summary-dirty pk))))))
+
+(def main () -> i64 !io
+  (let* ((rbuf (pack-32-rects-loop 0 (strbuf-new 512)))
+         (sum-dirty (bench-loop 2000 rbuf 0)))
+    (print (cat "BENCH_TILELOD_1280x720_32T_32R_2000ITERS sum_dirty=" (cat (str sum-dirty) "\n")))
+    0))

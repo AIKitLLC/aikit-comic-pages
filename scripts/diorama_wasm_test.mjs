@@ -23,15 +23,15 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM_PATH = path.join(REPO_ROOT, "docs/wasm/comic_render.wasm");
 const BASELINE_WASM_BYTES = 51293;
-const MAX_WASM_DELTA_BYTES = 12 * 1024;
+const MAX_WASM_BYTES = 96 * 1024;
 const BASELINE_PIXEL_SHA256 = "db8af1fde376ee05ddb2be6a6bc734bb09c688aac7da1410ebfe3a219560020b";
 
-// 1. Binary budget, 0 imports, ABI v2, and exact baseline pixel SHA-256 parity
+// 1. Binary budget (<= 96 KiB per Issue #15), 0 imports, ABI v2, and exact baseline pixel SHA-256 parity
 const wasmBytes = fs.readFileSync(WASM_PATH);
 const wasmDelta = wasmBytes.length - BASELINE_WASM_BYTES;
 assert.ok(
-  wasmDelta < MAX_WASM_DELTA_BYTES,
-  `WASM grew by ${wasmDelta} B (limit < ${MAX_WASM_DELTA_BYTES} B)`
+  wasmBytes.length <= MAX_WASM_BYTES,
+  `WASM ${wasmBytes.length} B exceeds 96 KiB limit (${MAX_WASM_BYTES} B)`
 );
 
 const mod = new WebAssembly.Module(wasmBytes);
@@ -164,7 +164,7 @@ const mcpReplies = await new Promise((resolve, reject) => {
 assert.equal(mcpReplies.length, 3);
 assert.equal(mcpReplies[0].result.serverInfo.name, "aikit-comic-pages-diorama");
 assert.ok(mcpReplies[0].result.instructions.includes("lumilink-be#8033"));
-assert.equal(mcpReplies[1].result.tools.length, 4);
+assert.equal(mcpReplies[1].result.tools.length, 6);
 assert.equal(mcpReplies[2].result.structuredContent.ok, true);
 
 console.log(

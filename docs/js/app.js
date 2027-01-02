@@ -14,11 +14,19 @@ import {
   renderPipe3D,
   renderPipe3DAssembly,
   pickPipePartAtPx,
+  smEvalTickWasm,
+  tilelodPlanFrameWasm,
   DIORAMA_MOODS,
   ISO_DEFAULT_CAMERA,
   score36QuickWasm,
   drawLetteredPanel,
 } from "./wasm-bridge.js";
+import {
+  createDollhouseRenderer,
+  DEFAULT_DIORAMA_SM_SPEC,
+  encodeStateMachinePolicy,
+  SM_ACTION_NAMES,
+} from "./diorama-gl.js";
 import { StudioSyncClient, DEFAULT_STUDIO_URL } from "./studio-sync.js";
 import { loadGraph } from "./story-graph.js";
 import { createStoryReader } from "./story-reader.js";
@@ -113,6 +121,11 @@ const state = {
   assembly: { projMode: 0, explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 },
   editorPreset: "default",
   selectedPartId: -1,
+  fastLodEnabled: true,
+  smState: 0,
+  smBeat: 0,
+  smPolicyBytes: encodeStateMachinePolicy(DEFAULT_DIORAMA_SM_SPEC),
+  dollhouseGl: null,
   editorImageEl: null,
   editorUse3D: true,
   story: null,
@@ -656,9 +669,16 @@ function renderInspector() {
 
 // ---------------- Editor (WASM 3D + FX + Letterer + Export .rulb) ----------------
 let renderTimer = null;
-function scheduleEditorRender() {
+let idleFinalTimer = null;
+function scheduleEditorRender(interacting = false) {
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(runEditor3DRender, 60);
+  clearTimeout(idleFinalTimer);
+  if (interacting && state.fastLodEnabled && state.assembly.projMode === 1) {
+    runEditor3DRender(true);
+    idleFinalTimer = setTimeout(() => runEditor3DRender(false), 320);
+    return;
+  }
+  renderTimer = setTimeout(() => runEditor3DRender(false), 40);
 }
 
 function activeEditorParts() {
@@ -744,12 +764,44 @@ function syncAssemblyControls() {
   renderAssemblyPartsChips();
 }
 
-async function runEditor3DRender() {
+async function runEditor3DRender(isInteracting = false) {
   try {
     const canvas = $("ed-canvas-3d");
     const pipe = $("ed-pipe").value;
     const fx = Number($("ed-fx").value || 0);
     const a = state.assembly;
+    if (state.fastLodEnabled && a.projMode === 1) {
+      if (!state.dollhouseGl) state.dollhouseGl = createDollhouseRenderer(canvas);
+      const plan = await tilelodPlanFrameWasm({
+        width: canvas.width,
+        height: canvas.height,
+        tileSize: 32,
+        dirtyRects: [{ x: 0, y: 0, w: canvas.width, h: canvas.height }],
+        hotPx: Math.floor(canvas.width / 2),
+        hotPy: Math.floor(canvas.height / 2),
+        isInteracting,
+        budgetUs: 16667,
+        draftTileUs: 20,
+        finalTileUs: 500,
+      });
+      if (plan.ok && (plan.tier === 0 || isInteracting || fx === 0)) {
+        const draft = state.dollhouseGl.renderDraft(pipe, {
+          yaw: state.orbit.yaw,
+          pitch: state.orbit.pitch,
+          zoom: state.orbit.zoom,
+          explodeT: a.explodeT,
+          cutAxis: a.cutAxis,
+          cutOffset: a.cutOffset,
+          partMask: a.partMask,
+          themeT: a.themeT,
+          selectedPartId: state.selectedPartId,
+        });
+        $("ed-3d-stats").textContent = `${draft.primCount} prims · ${draft.elapsedMs} ms · Tier-${plan.tier} ${draft.backend} (60fps Tile-LOD)`;
+        if (state.editorUse3D) renderEditorPreview();
+        updateEditorScore();
+        return;
+      }
+    }
     const res = await renderPipe3DAssembly(canvas, pipe, {
       yaw: state.orbit.yaw,
       pitch: state.orbit.pitch,
@@ -764,7 +816,7 @@ async function runEditor3DRender() {
       virtualT: a.virtualT,
       themeT: a.themeT,
     });
-    const modeTag = a.projMode === 1 ? "Iso Ortho" : "Persp";
+    const modeTag = a.projMode === 1 ? "Tier-1 Iso SDF" : "Persp";
     $("ed-3d-stats").textContent = `${res.primCount} prims · ${res.elapsedMs} ms · ${modeTag} (comic_render.wasm)`;
     if (state.editorUse3D) {
       renderEditorPreview();
@@ -772,6 +824,31 @@ async function runEditor3DRender() {
     updateEditorScore();
   } catch (err) {
     $("ed-3d-stats").textContent = `WASM lỗi: ${err.message}`;
+  }
+}
+
+async function applyDioramaStateMachineClick(partId) {
+  if (!state.fastLodEnabled || partId < 0) return;
+  const tick = await smEvalTickWasm(state.smPolicyBytes, state.smState, [partId, 1, 6500], 8);
+  if (!tick.ok) return;
+  state.smState = tick.state;
+  const actName = SM_ACTION_NAMES[tick.actionKind] || "none";
+  if (tick.actionKind === 1) {
+    const moodNames = ["day", "sunset", "night"];
+    const m = moodNames[tick.actionArg] || "sunset";
+    state.assembly.themeT = DIORAMA_MOODS[m];
+    syncAssemblyControls();
+    scheduleEditorRender(true);
+  } else if (tick.actionKind === 3) {
+    state.assembly.cutAxis = state.assembly.cutAxis === 0 ? (tick.actionArg % 4 || 1) : 0;
+    syncAssemblyControls();
+    scheduleEditorRender(true);
+  } else if (tick.actionKind === 4) {
+    state.smBeat += Math.max(1, tick.actionArg);
+  }
+  const hud = $("ed-sm-hud");
+  if (hud) {
+    hud.textContent = `SM State #${state.smState} · steps=${tick.steps} · action=${actName}(${tick.actionArg}) · beat=${state.smBeat} · ${tick.elapsedMs} ms (${state.smPolicyBytes.length} B policy)`;
   }
 }
 
@@ -1152,7 +1229,11 @@ function bindEvents() {
       state.orbit.zoom = ISO_DEFAULT_CAMERA.zoom;
     }
     syncDioramaAddress();
-    scheduleEditorRender();
+    scheduleEditorRender(true);
+  });
+  $("ed-fast-lod")?.addEventListener("change", (e) => {
+    state.fastLodEnabled = e.target.checked;
+    scheduleEditorRender(false);
   });
   $("ed-theme-mode")?.addEventListener("change", (e) => {
     const m = e.target.value;
@@ -1262,7 +1343,7 @@ function bindEvents() {
       state.orbit.lastY = e.clientY;
       state.orbit.yaw -= dx * 0.014;
       state.orbit.pitch = Math.max(-0.5, Math.min(1.25, state.orbit.pitch + dy * 0.012));
-      scheduleEditorRender();
+      scheduleEditorRender(true);
       return;
     }
     if (hoverPickBusy || !tip3d) return;
@@ -1297,6 +1378,7 @@ function bindEvents() {
       const [px, py] = edCanvasPx(e);
       const { partId } = await pickPipePartAtPx(c3d, $("ed-pipe").value, px, py, edPickOpts());
       showEditorHotspotCard(partId);
+      await applyDioramaStateMachineClick(partId);
     } catch {}
   });
   c3d.addEventListener("pointercancel", () => { state.orbit.dragging = false; state.orbit.moved = false; });

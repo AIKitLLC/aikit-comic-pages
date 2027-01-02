@@ -1,0 +1,29 @@
+;;; alien/lib/statemachine/bench_statemachine.aln -- Native perf benchmark (64 states, 256 transitions)
+;;; Run with /usr/bin/time -l to measure peak RSS and exact latency.
+
+(import statemachine :as sm)
+
+(def- build-256-trans ((i i64) (acc (list sm/Transition))) -> (list sm/Transition)
+  (if (fx>= i 256)
+    acc
+    (let* ((fs (fxand i 63))
+           (ts (fxand (fx+ fs 1) 63))
+           (inp (fxand i 7))
+           (op (if (fx< i 64) 6 1))
+           (thr (if (fx< i 64) 5000 9999))
+           (ak (fx+ 1 (fxand i 3)))
+           (aa (fxand i 31)))
+      (build-256-trans (fx+ i 1) (cons (sm/make-transition fs ts inp op thr ak aa) acc)))))
+
+(def- bench-loop ((rem i64) (cur i64) (inputs (list i64)) (trs (list sm/Transition)) (acc i64)) -> i64
+  (if (fx<= rem 0)
+    acc
+    (let ((r (sm/eval-tick cur 64 inputs trs 8)))
+      (bench-loop (fx- rem 1) (at r 0) inputs trs (fx+ acc (at r 1))))))
+
+(def main () -> i64 !io
+  (let* ((trs (build-256-trans 0 nil))
+         (inputs (list 6000 6000 6000 6000 6000 6000 6000 6000))
+         (total-steps (bench-loop 2000 0 inputs trs 0)))
+    (print (cat "BENCH_STATEMACHINE_64S_256T_2000ITERS total_steps=" (cat (str total-steps) "\n")))
+    0))

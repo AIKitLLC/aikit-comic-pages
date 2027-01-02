@@ -58,28 +58,47 @@ jobs:
         shell: bash
         run: node scripts/story_graph_test.mjs
 
-      - name: Check Pure-Alien iso_diorama.aln (--strict-types --caps none) & GC tests
+      - name: Check Pure-Alien leaves (--strict-types --caps none) & GC tests
         shell: bash
         run: |
           set -euo pipefail
-          "$HOME/.alien/bin/alien-fmt" --check alien/iso_diorama.aln alien/pit_iso_diorama_test.aln alien/comic_render_wasm.aln
+          "$HOME/.alien/bin/alien-fmt" --check \
+            alien/iso_diorama.aln alien/pit_iso_diorama_test.aln alien/comic_render_wasm.aln \
+            alien/lib/statemachine/statemachine.aln alien/lib/statemachine/pit_statemachine_test.aln \
+            alien/lib/tilelod/tilelod.aln alien/lib/tilelod/pit_tilelod_test.aln
           "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
             --lib-dir alien --lib-dir "$HOME/.alien/lib" \
             --file alien/iso_diorama.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien/lib/statemachine --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/statemachine/statemachine.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/tilelod/tilelod.aln
           mkdir -p build
           "$HOME/.alien/bin/alien" -O1 --strict-types \
             --lib-dir alien --lib-dir "$HOME/.alien/lib" \
             --file alien/pit_iso_diorama_test.aln --bin build/pit-iso-diorama-test
           ./build/pit-iso-diorama-test
           ./build/pit-iso-diorama-test --gc-size 65536
+          "$HOME/.alien/bin/alien" -O1 --strict-types \
+            --lib-dir alien/lib/statemachine --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/statemachine/pit_statemachine_test.aln --bin build/pit-statemachine-test
+          ./build/pit-statemachine-test
+          ./build/pit-statemachine-test --gc-size 65536
+          "$HOME/.alien/bin/alien" -O1 --strict-types \
+            --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/tilelod/pit_tilelod_test.aln --bin build/pit-tilelod-test
+          ./build/pit-tilelod-test
+          ./build/pit-tilelod-test --gc-size 65536
 
       - name: Build & ABI-check Pure-Alien 0-import comic_render.wasm
         shell: bash
         run: |
           set -euo pipefail
           "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O2 --lib \
-            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 16 \
-            --lib-dir alien --lib-dir "$HOME/.alien/lib" \
+            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 18 \
+            --lib-dir alien --lib-dir alien/lib/statemachine --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
             --file alien/comic_render_wasm.aln --out-obj /tmp/ci_comic_render.wasm
           node -e '
             const fs = require("fs");
@@ -125,7 +144,10 @@ jobs:
 
       - name: Test Isometric Diorama WASM picking, 3-mood lighting & MCP stdio
         shell: bash
-        run: node scripts/diorama_wasm_test.mjs
+        run: |
+          set -euo pipefail
+          node scripts/diorama_wasm_test.mjs
+          node scripts/statemachine_tilelod_test.mjs
 
       - name: Compile-check Pure-Alien pack_tay_du_ky.aln
         shell: bash

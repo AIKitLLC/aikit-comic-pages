@@ -17,6 +17,11 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { readGraph } from "../docs/js/story-graph.js";
+import {
+  DEFAULT_DIORAMA_SM_SPEC,
+  encodeStateMachinePolicy,
+  SM_ACTION_NAMES,
+} from "../docs/js/diorama-gl.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM_PATH = path.join(REPO_ROOT, "docs/wasm/comic_render.wasm");
@@ -348,13 +353,170 @@ export async function toolBenchmark(args = {}) {
   };
 }
 
+function structuredErr(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.errorCode = code;
+  return err;
+}
+
+export async function toolStateMachineEval(args = {}) {
+  if (!args || typeof args !== "object") throw structuredErr("ERR_INVALID_INPUT", "arguments must be an object");
+  let policyBytes;
+  if (typeof args.policyHex === "string") {
+    if (!/^[0-9a-fA-F]*$/.test(args.policyHex) || args.policyHex.length % 2 !== 0) {
+      throw structuredErr("ERR_POLICY_INVALID", "policyHex must be valid even-length hex");
+    }
+    if (args.policyHex.length / 2 > 1024) {
+      throw structuredErr("ERR_DOS_LIMIT", "policyHex exceeds 1024-byte hard cap");
+    }
+    policyBytes = new Uint8Array(Buffer.from(args.policyHex, "hex"));
+  } else if (args.policy !== undefined) {
+    if (!args.policy || typeof args.policy !== "object") {
+      throw structuredErr("ERR_POLICY_INVALID", "policy must be an object");
+    }
+    if (Array.isArray(args.policy.transitions) && args.policy.transitions.length > 127) {
+      throw structuredErr("ERR_DOS_LIMIT", "compact binary policy supports at most 127 transitions (<= 1024 B)");
+    }
+    try {
+      policyBytes = encodeStateMachinePolicy(args.policy);
+    } catch (e) {
+      throw structuredErr("ERR_POLICY_INVALID", e.message);
+    }
+  } else {
+    policyBytes = encodeStateMachinePolicy(DEFAULT_DIORAMA_SM_SPEC);
+  }
+  const curState = safeIntInRange(args.curState, 0, 63, 0, "curState");
+  const maxSteps = safeIntInRange(args.maxSteps, 1, 8, 8, "maxSteps");
+  const rawInputs = args.inputs === undefined ? [] : args.inputs;
+  if (!Array.isArray(rawInputs) || rawInputs.length > 32) {
+    throw structuredErr("ERR_DOS_LIMIT", "inputs must be an array of at most 32 integers");
+  }
+  const inArr = new Int32Array(rawInputs.length);
+  for (let i = 0; i < rawInputs.length; i++) {
+    if (typeof rawInputs[i] !== "number" || !Number.isInteger(rawInputs[i])) {
+      throw structuredErr("ERR_INVALID_INPUT", `inputs[${i}] must be an integer`);
+    }
+    inArr[i] = rawInputs[i];
+  }
+
+  const { ex } = await loadWasm();
+  const pagesBefore = ex.memory.buffer.byteLength / 65536;
+  const pPtr = ex.alien_wasm_alloc(policyBytes.length);
+  const iPtr = inArr.byteLength > 0 ? ex.alien_wasm_alloc(inArr.byteLength) : 0;
+  try {
+    new Uint8Array(ex.memory.buffer, pPtr, policyBytes.length).set(policyBytes);
+    if (iPtr) new Uint8Array(ex.memory.buffer, iPtr, inArr.byteLength).set(new Uint8Array(inArr.buffer));
+    const t0 = performance.now();
+    const packed = ex.sm_eval_tick(pPtr, policyBytes.length, curState, iPtr, inArr.length, maxSteps);
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    const pagesAfter = ex.memory.buffer.byteLength / 65536;
+    if (packed < 0) {
+      return {
+        ok: false,
+        errorCode: "ERR_POLICY_INVALID",
+        wasmStatus: packed,
+        policyBytes: policyBytes.length,
+        elapsedMs,
+        pageDelta: pagesAfter - pagesBefore,
+      };
+    }
+    const actionKind = (packed >> 10) & 15;
+    return {
+      ok: true,
+      policyBytes: policyBytes.length,
+      state: packed & 63,
+      steps: (packed >> 6) & 15,
+      actionKind,
+      actionName: SM_ACTION_NAMES[actionKind] || "none",
+      actionArg: (packed >> 14) & 255,
+      elapsedMs,
+      pageDelta: pagesAfter - pagesBefore,
+    };
+  } finally {
+    ex.alien_wasm_free(pPtr, policyBytes.length);
+    if (iPtr) ex.alien_wasm_free(iPtr, inArr.byteLength);
+  }
+}
+
+export async function toolTileLodPlan(args = {}) {
+  if (!args || typeof args !== "object") throw structuredErr("ERR_INVALID_INPUT", "arguments must be an object");
+  if (typeof args.width !== "number" || !Number.isInteger(args.width) || args.width < 1 || args.width > 4096) {
+    throw structuredErr("ERR_DOS_LIMIT", "width must be an integer in 1..4096");
+  }
+  if (typeof args.height !== "number" || !Number.isInteger(args.height) || args.height < 1 || args.height > 4096) {
+    throw structuredErr("ERR_DOS_LIMIT", "height must be an integer in 1..4096");
+  }
+  const tileSize = safeIntInRange(args.tileSize, 8, 256, 32, "tileSize");
+  const dirtyRects = args.dirtyRects === undefined ? [] : args.dirtyRects;
+  if (!Array.isArray(dirtyRects) || dirtyRects.length > 128) {
+    throw structuredErr("ERR_DOS_LIMIT", "dirtyRects must be an array of at most 128 rects");
+  }
+  const rectWords = new Int32Array(dirtyRects.length * 4);
+  for (let i = 0; i < dirtyRects.length; i++) {
+    const r = dirtyRects[i];
+    if (!r || typeof r !== "object" || !Number.isInteger(r.x) || !Number.isInteger(r.y) || !Number.isInteger(r.w) || !Number.isInteger(r.h)) {
+      throw structuredErr("ERR_INVALID_INPUT", `dirtyRects[${i}] must have integer x, y, w, h`);
+    }
+    rectWords[i * 4] = r.x;
+    rectWords[i * 4 + 1] = r.y;
+    rectWords[i * 4 + 2] = r.w;
+    rectWords[i * 4 + 3] = r.h;
+  }
+  const hotPx = safeIntInRange(args.hotPx, -1, 4096, -1, "hotPx");
+  const hotPy = safeIntInRange(args.hotPy, -1, 4096, -1, "hotPy");
+  if (args.isInteracting !== undefined && typeof args.isInteracting !== "boolean") {
+    throw structuredErr("ERR_INVALID_INPUT", "isInteracting must be a boolean");
+  }
+  const isInteracting = args.isInteracting === true ? 1 : 0;
+  const budgetUs = safeIntInRange(args.budgetUs, 1, 1000000, 16667, "budgetUs");
+  const draftTileUs = safeIntInRange(args.draftTileUs, 1, 100000, 20, "draftTileUs");
+  const finalTileUs = safeIntInRange(args.finalTileUs, 1, 100000, 500, "finalTileUs");
+
+  const { ex } = await loadWasm();
+  const pagesBefore = ex.memory.buffer.byteLength / 65536;
+  const dPtr = rectWords.byteLength > 0 ? ex.alien_wasm_alloc(rectWords.byteLength) : 0;
+  try {
+    if (dPtr) new Uint8Array(ex.memory.buffer, dPtr, rectWords.byteLength).set(new Uint8Array(rectWords.buffer));
+    const t0 = performance.now();
+    const packed = ex.tilelod_plan_frame(
+      args.width, args.height, tileSize, dPtr, dirtyRects.length,
+      hotPx, hotPy, isInteracting, budgetUs, draftTileUs, finalTileUs
+    );
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    const pagesAfter = ex.memory.buffer.byteLength / 65536;
+    if (packed < 0) {
+      return { ok: false, errorCode: "ERR_DOS_LIMIT", wasmStatus: packed, elapsedMs, pageDelta: pagesAfter - pagesBefore };
+    }
+    const cols = Math.ceil(args.width / tileSize);
+    const rows = Math.ceil(args.height / tileSize);
+    const tier = packed & 1;
+    return {
+      ok: true,
+      cols,
+      rows,
+      totalTiles: cols * rows,
+      tier,
+      tierName: tier === 0 ? "draft_60fps" : "final_refine",
+      tilesBudgeted: (packed >> 1) & 1023,
+      dirtyTiles: (packed >> 11) & 1023,
+      topPriority: ((packed >> 21) & 1023) << 1,
+      elapsedMs,
+      pageDelta: pagesAfter - pagesBefore,
+    };
+  } finally {
+    if (dPtr) ex.alien_wasm_free(dPtr, rectWords.byteLength);
+  }
+}
+
 async function dispatchTool(name, args) {
   switch (name) {
     case "diorama_validate_scene": return toolValidateScene(args);
     case "diorama_pick_part": return toolPickPart(args);
     case "diorama_render_preview": return toolRenderPreview(args);
     case "diorama_benchmark": return toolBenchmark(args);
-    default: throw new Error(`Unknown tool: ${name}`);
+    case "comic.statemachine.eval": return toolStateMachineEval(args);
+    case "comic.tilelod.plan": return toolTileLodPlan(args);
+    default: throw structuredErr("ERR_UNKNOWN_TOOL", `Unknown tool: ${name}`);
   }
 }
 
@@ -363,45 +525,56 @@ function runStdioMcp() {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 
-  rl.on("line", async (line) => {
-    if (!line.trim()) return;
-    let req;
-    try {
-      req = JSON.parse(line);
-    } catch {
-      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-      return;
-    }
-    const id = req.id ?? null;
-    try {
-      if (req.method === "initialize") {
+  let queue = Promise.resolve();
+  rl.on("line", (line) => {
+    queue = queue.then(async () => {
+      if (!line.trim()) return;
+      let req;
+      try {
+        req = JSON.parse(line);
+      } catch {
+        send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+        return;
+      }
+      const id = req.id ?? null;
+      try {
+        if (req.method === "initialize") {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              protocolVersion: "2024-11-05",
+              serverInfo: { name: manifest.name, version: manifest.version },
+              instructions: manifest.instructions,
+              capabilities: { tools: {} },
+            },
+          });
+        } else if (req.method === "notifications/initialized") {
+          return;
+        } else if (req.method === "tools/list") {
+          send({ jsonrpc: "2.0", id, result: { tools: manifest.tools } });
+        } else if (req.method === "tools/call") {
+          const out = await dispatchTool(req.params?.name, req.params?.arguments || {});
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], structuredContent: out },
+          });
+        } else {
+          send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${req.method}` } });
+        }
+      } catch (err) {
         send({
           jsonrpc: "2.0",
           id,
-          result: {
-            protocolVersion: "2024-11-05",
-            serverInfo: { name: manifest.name, version: manifest.version },
-            instructions: manifest.instructions,
-            capabilities: { tools: {} },
+          error: {
+            code: -32000,
+            message: err.message || String(err),
+            data: { errorCode: err.errorCode || "ERR_INTERNAL" },
           },
         });
-      } else if (req.method === "notifications/initialized") {
-        return;
-      } else if (req.method === "tools/list") {
-        send({ jsonrpc: "2.0", id, result: { tools: manifest.tools } });
-      } else if (req.method === "tools/call") {
-        const out = await dispatchTool(req.params?.name, req.params?.arguments || {});
-        send({
-          jsonrpc: "2.0",
-          id,
-          result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], structuredContent: out },
-        });
-      } else {
-        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${req.method}` } });
       }
-    } catch (err) {
-      send({ jsonrpc: "2.0", id, error: { code: -32000, message: err.message || String(err) } });
-    }
+    });
   });
 }
 
