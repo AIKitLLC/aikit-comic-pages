@@ -508,6 +508,248 @@ export async function toolTileLodPlan(args = {}) {
   }
 }
 
+export async function toolRenderReceipt(args = {}) {
+  if (!args || typeof args !== "object") throw structuredErr("ERR_INVALID_INPUT", "arguments must be an object");
+  const pipeText = loadPipeText(args);
+  const w = safeIntInRange(args.width, 1, 640, 160, "width");
+  const h = safeIntInRange(args.height, 1, 480, 120, "height");
+  const yaw = safeNum(args.yaw, Math.PI / 4, "yaw");
+  const pitch = safeNum(args.pitch, Math.atan(Math.SQRT1_2), "pitch");
+  const zoom = safeNum(args.zoom, 1.0, "zoom");
+  if (!Number.isFinite(yaw) || !Number.isFinite(pitch) || !Number.isFinite(zoom)) {
+    throw structuredErr("ERR_INVALID_INPUT", "yaw, pitch, and zoom must be finite numbers");
+  }
+  const projMode = safeIntInRange(args.projMode, 0, 1, 1, "projMode");
+  const mood = args.mood || "sunset";
+  if (!(mood in MOODS)) throw structuredErr("ERR_INVALID_INPUT", `Unknown mood: ${mood}`);
+  const themeT = MOODS[mood];
+  const prevReceiptU32 = safeIntInRange(args.prevReceiptU32, 0, 4294967295, 0, "prevReceiptU32");
+  const tickSeq = safeIntInRange(args.tickSeq, 0, 2147483647, 1, "tickSeq");
+
+  let rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+  if (args.dirtyRect !== undefined) {
+    const dr = args.dirtyRect;
+    if (!dr || typeof dr !== "object") throw structuredErr("ERR_INVALID_INPUT", "dirtyRect must be an object");
+    rx0 = safeIntInRange(dr.x0, 0, w, 0, "dirtyRect.x0");
+    ry0 = safeIntInRange(dr.y0, 0, h, 0, "dirtyRect.y0");
+    rx1 = safeIntInRange(dr.x1, 0, w, w, "dirtyRect.x1");
+    ry1 = safeIntInRange(dr.y1, 0, h, h, "dirtyRect.y1");
+  }
+  const useFull = rx1 <= rx0 || ry1 <= ry0;
+  const dirtyXy0 = (rx0 & 0xffff) | ((ry0 & 0xffff) << 16);
+  const dirtyXy1 = (rx1 & 0xffff) | ((ry1 & 0xffff) << 16);
+
+  const { ex } = await loadWasm();
+  const dslBytes = new TextEncoder().encode(pipeText);
+  const len = w * h * 4;
+  const pDsl = ex.alien_wasm_alloc(Math.max(1, dslBytes.length));
+  const pOut = ex.alien_wasm_alloc(len);
+  const pagesBefore = ex.memory.buffer.byteLength / 65536;
+  try {
+    if (dslBytes.length > 0) new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+    const t0 = performance.now();
+    const primCount = ex.render_pipe_3d_accel_rgba(
+      pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode,
+      0.0, 0.0, -1, 0.0, themeT, dirtyXy0, dirtyXy1, pOut
+    );
+    const renderMs = Number((performance.now() - t0).toFixed(4));
+    if (primCount < 0) throw structuredErr("ERR_DOS_LIMIT", `WASM render_pipe_3d_accel_rgba failed (${primCount})`);
+    const bx0 = useFull ? 0 : rx0;
+    const by0 = useFull ? 0 : ry0;
+    const bx1 = useFull ? w : rx1;
+    const by1 = useFull ? h : ry1;
+    const tr0 = performance.now();
+    const receiptU32 = ex.compute_frame_receipt_u32(pOut, w, h, primCount, bx0, by0, bx1, by1) >>> 0;
+    const chainedReceiptU32 = ex.chain_frame_receipt_u32(prevReceiptU32 | 0, receiptU32 | 0, tickSeq) >>> 0;
+    const receiptMs = Number((performance.now() - tr0).toFixed(4));
+    const rgba = new Uint8Array(ex.memory.buffer, pOut, len);
+    const pixelSha256 = crypto.createHash("sha256").update(rgba).digest("hex");
+    const pagesAfter = ex.memory.buffer.byteLength / 65536;
+    return {
+      ok: true,
+      width: w,
+      height: h,
+      mood,
+      projMode,
+      primCount,
+      dirtyRect: { x0: bx0, y0: by0, x1: bx1, y1: by1, partial: !useFull },
+      renderMs,
+      receiptMs,
+      receiptU32,
+      receiptHex: `0x${receiptU32.toString(16).padStart(8, "0")}`,
+      chainedReceiptU32,
+      chainedReceiptHex: `0x${chainedReceiptU32.toString(16).padStart(8, "0")}`,
+      pixelSha256,
+      pagesBefore,
+      pagesAfter,
+      pageDelta: pagesAfter - pagesBefore,
+    };
+  } finally {
+    ex.alien_wasm_free(pDsl, Math.max(1, dslBytes.length));
+    ex.alien_wasm_free(pOut, len);
+  }
+}
+
+export async function toolSdfAccelBench(args = {}) {
+  if (!args || typeof args !== "object") throw structuredErr("ERR_INVALID_INPUT", "arguments must be an object");
+  const pipeText = loadPipeText({ pipePath: args.pipePath || DEFAULT_PIPE_PATH });
+  const runsSmall = safeIntInRange(args.runsSmall, 3, 30, 9, "runsSmall");
+  const runsLarge = safeIntInRange(args.runsLarge, 3, 15, 5, "runsLarge");
+  if (args.includeSoak10k !== undefined && typeof args.includeSoak10k !== "boolean") {
+    throw structuredErr("ERR_INVALID_INPUT", "includeSoak10k must be a boolean");
+  }
+  const includeSoak10k = args.includeSoak10k !== false;
+
+  const wasm = await loadWasm(true);
+  const { ex } = wasm;
+  const dslBytes = new TextEncoder().encode(pipeText);
+  const pDsl = ex.alien_wasm_alloc(dslBytes.length);
+  new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+  const yaw = Math.PI / 4;
+  const pitch = Math.atan(Math.SQRT1_2);
+  const zoom = 1.0;
+
+  const benchPair = (w, h, runs) => {
+    const len = w * h * 4;
+    const pLeg = ex.alien_wasm_alloc(len);
+    const pAcc = ex.alien_wasm_alloc(len);
+    const legTimes = [];
+    const accTimes = [];
+    let primCount = 0;
+    try {
+      ex.render_pipe_3d_diorama_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, 1, 0, 0, 0, -1, 0, 0, 0.5, pLeg);
+      ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, 1, 0, 0, -1, 0, 0.5, 0, 0, pAcc);
+      for (let i = 0; i < runs; i++) {
+        let t0 = performance.now();
+        ex.render_pipe_3d_diorama_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, 1, 0, 0, 0, -1, 0, 0, 0.5, pLeg);
+        legTimes.push(performance.now() - t0);
+        t0 = performance.now();
+        primCount = ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, 1, 0, 0, -1, 0, 0.5, 0, 0, pAcc);
+        accTimes.push(performance.now() - t0);
+      }
+      const legBuf = new Uint8Array(ex.memory.buffer, pLeg, len);
+      const accBuf = new Uint8Array(ex.memory.buffer, pAcc, len);
+      let diffSum = 0;
+      let matchPx = 0;
+      for (let i = 0; i < len; i += 4) {
+        const d = Math.abs(legBuf[i] - accBuf[i]) + Math.abs(legBuf[i + 1] - accBuf[i + 1]) + Math.abs(legBuf[i + 2] - accBuf[i + 2]);
+        diffSum += d;
+        if (d <= 6) matchPx++;
+      }
+      const receiptU32 = ex.compute_frame_receipt_u32(pAcc, w, h, primCount, 0, 0, w, h) >>> 0;
+      legTimes.sort((a, b) => a - b);
+      accTimes.sort((a, b) => a - b);
+      const legP50 = percentile(legTimes, 50);
+      const accP50 = percentile(accTimes, 50);
+      return {
+        resolution: `${w}x${h}`,
+        primCount,
+        legacyMs: { p50: legP50, p95: percentile(legTimes, 95), p99: percentile(legTimes, 99) },
+        accelMs: { p50: accP50, p95: percentile(accTimes, 95), p99: percentile(accTimes, 99) },
+        speedupX: Number((legP50 / Math.max(0.001, accP50)).toFixed(2)),
+        maePerChannel: Number((diffSum / ((len / 4) * 3)).toFixed(4)),
+        matchWithin2Pct: Number(((matchPx / (len / 4)) * 100).toFixed(2)),
+        receiptHex: `0x${receiptU32.toString(16).padStart(8, "0")}`,
+      };
+    } finally {
+      ex.alien_wasm_free(pLeg, len);
+      ex.alien_wasm_free(pAcc, len);
+    }
+  };
+
+  let res64, res160, dirty32Ms;
+  try {
+    res64 = benchPair(64, 48, runsSmall);
+    res160 = benchPair(160, 120, runsLarge);
+    const len160 = 160 * 120 * 4;
+    const pAcc = ex.alien_wasm_alloc(len160);
+    const xy0 = 64 | (48 << 16);
+    const xy1 = 96 | (80 << 16);
+    const dt = [];
+    try {
+      ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, 160, 120, yaw, pitch, zoom, 1, 0, 0, -1, 0, 0.5, xy0, xy1, pAcc);
+      for (let i = 0; i < 11; i++) {
+        const t0 = performance.now();
+        ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, 160, 120, yaw, pitch, zoom, 1, 0, 0, -1, 0, 0.5, xy0, xy1, pAcc);
+        dt.push(performance.now() - t0);
+      }
+    } finally {
+      ex.alien_wasm_free(pAcc, len160);
+    }
+    dt.sort((a, b) => a - b);
+    dirty32Ms = { p50: percentile(dt, 50), p95: percentile(dt, 95), p99: percentile(dt, 99) };
+  } finally {
+    ex.alien_wasm_free(pDsl, dslBytes.length);
+  }
+
+  let soak10k = null;
+  if (includeSoak10k) {
+    const fresh = await loadWasm(true);
+    const fex = fresh.ex;
+    const pol = encodeStateMachinePolicy(DEFAULT_DIORAMA_SM_SPEC);
+    const inW = new Int32Array([1, 1, 6500]);
+    const dirtyW = new Int32Array([64, 48, 32, 32]);
+    const pPol = fex.alien_wasm_alloc(pol.length);
+    const pIn = fex.alien_wasm_alloc(inW.byteLength);
+    const pDirty = fex.alien_wasm_alloc(dirtyW.byteLength);
+    const pPipe = fex.alien_wasm_alloc(dslBytes.length);
+    const pFrame = fex.alien_wasm_alloc(160 * 120 * 4);
+    try {
+      new Uint8Array(fex.memory.buffer, pPol, pol.length).set(pol);
+      new Uint8Array(fex.memory.buffer, pIn, inW.byteLength).set(new Uint8Array(inW.buffer));
+      new Uint8Array(fex.memory.buffer, pDirty, dirtyW.byteLength).set(new Uint8Array(dirtyW.buffer));
+      new Uint8Array(fex.memory.buffer, pPipe, dslBytes.length).set(dslBytes);
+      const xy0 = 64 | (48 << 16);
+      const xy1 = 96 | (80 << 16);
+      let ch = 0;
+      for (let i = 0; i < 20; i++) {
+        fex.sm_eval_tick(pPol, pol.length, 0, pIn, 3, 8);
+        fex.tilelod_plan_frame(160, 120, 32, pDirty, 1, 80, 64, 1, 16667, 20, 500);
+      }
+      const pagesBefore = fex.memory.buffer.byteLength / 65536;
+      const t0 = performance.now();
+      for (let i = 0; i < 10000; i++) {
+        fex.sm_eval_tick(pPol, pol.length, 0, pIn, 3, 8);
+        fex.tilelod_plan_frame(160, 120, 32, pDirty, 1, 80, 64, 1, 16667, 20, 500);
+        if ((i % 250) === 0) {
+          fex.render_pipe_3d_accel_rgba(pPipe, dslBytes.length, 160, 120, yaw, pitch, zoom, 1, 0, 0, -1, 0, 0.5, xy0, xy1, pFrame);
+          const r = fex.compute_frame_receipt_u32(pFrame, 160, 120, res160.primCount, 64, 48, 96, 80);
+          ch = fex.chain_frame_receipt_u32(ch | 0, r | 0, i) >>> 0;
+        } else {
+          ch = fex.chain_frame_receipt_u32(ch | 0, i, i) >>> 0;
+        }
+      }
+      const elapsedMs = Number((performance.now() - t0).toFixed(2));
+      const pagesAfter = fex.memory.buffer.byteLength / 65536;
+      soak10k = {
+        ticks: 10000,
+        elapsedMs,
+        pagesBefore,
+        pagesAfter,
+        pageDelta: pagesAfter - pagesBefore,
+        chainReceiptHex: `0x${ch.toString(16).padStart(8, "0")}`,
+      };
+    } finally {
+      fex.alien_wasm_free(pPol, pol.length);
+      fex.alien_wasm_free(pIn, inW.byteLength);
+      fex.alien_wasm_free(pDirty, dirtyW.byteLength);
+      fex.alien_wasm_free(pPipe, dslBytes.length);
+      fex.alien_wasm_free(pFrame, 160 * 120 * 4);
+    }
+  }
+
+  return {
+    ok: wasm.imports === 0 && (!soak10k || soak10k.pageDelta === 0),
+    wasmBytes: wasm.bytes,
+    wasmImports: wasm.imports,
+    bench64x48: res64,
+    bench160x120: res160,
+    dirty32x32TileMs: dirty32Ms,
+    dirtySpeedupVsLegacy160X: Number((res160.legacyMs.p50 / Math.max(0.001, dirty32Ms.p50)).toFixed(2)),
+    soak10k,
+  };
+}
+
 async function dispatchTool(name, args) {
   switch (name) {
     case "diorama_validate_scene": return toolValidateScene(args);
@@ -516,6 +758,8 @@ async function dispatchTool(name, args) {
     case "diorama_benchmark": return toolBenchmark(args);
     case "comic.statemachine.eval": return toolStateMachineEval(args);
     case "comic.tilelod.plan": return toolTileLodPlan(args);
+    case "comic.render.receipt": return toolRenderReceipt(args);
+    case "comic.sdfaccel.bench": return toolSdfAccelBench(args);
     default: throw structuredErr("ERR_UNKNOWN_TOOL", `Unknown tool: ${name}`);
   }
 }
@@ -621,8 +865,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         hotspotsPath: flags.hotspots,
         iterations: flags.iterations ? Number(flags.iterations) : 100,
       });
+    } else if (cmd === "receipt") {
+      res = await toolRenderReceipt({
+        pipePath: flags.pipe,
+        width: flags.width ? Number(flags.width) : 160,
+        height: flags.height ? Number(flags.height) : 120,
+        mood: flags.mood || "sunset",
+      });
+    } else if (cmd === "sdfaccel-bench") {
+      res = await toolSdfAccelBench({ pipePath: flags.pipe });
     } else {
-      console.error("Usage: node scripts/diorama_mcp_tool.mjs <validate|pick|render|benchmark|--stdio>");
+      console.error("Usage: node scripts/diorama_mcp_tool.mjs <validate|pick|render|receipt|sdfaccel-bench|benchmark|--stdio>");
       process.exit(2);
     }
     console.log(JSON.stringify(res, null, 2));

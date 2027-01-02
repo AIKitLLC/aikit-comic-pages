@@ -66,6 +66,7 @@ jobs:
             alien/iso_diorama.aln alien/pit_iso_diorama_test.aln alien/comic_render_wasm.aln \
             alien/lib/statemachine/statemachine.aln alien/lib/statemachine/pit_statemachine_test.aln \
             alien/lib/tilelod/tilelod.aln alien/lib/tilelod/pit_tilelod_test.aln \
+            alien/lib/sdfaccel/sdfaccel.aln alien/lib/sdfaccel/pit_sdfaccel_test.aln alien/lib/sdfaccel/bench_sdfaccel.aln \
             alien/lib/camera_rail_leaf.aln alien/lib/circle_patch_leaf.aln \
             alien/camera_rail_patch_wasm.aln alien/tests/wave5_comic_leaves_test.aln \
             alien/lib/skel2d_ik_leaf.aln alien/lib/reader_pacing_leaf.aln \
@@ -80,6 +81,9 @@ jobs:
           "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
             --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
             --file alien/lib/tilelod/tilelod.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien/lib/sdfaccel --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/sdfaccel/sdfaccel.aln
           "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
             --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
             --file alien/lib/camera_rail_leaf.aln
@@ -117,6 +121,11 @@ jobs:
           ./build/pit-tilelod-test
           ./build/pit-tilelod-test --gc-size 65536
           "$HOME/.alien/bin/alien" -O1 --strict-types \
+            --lib-dir alien/lib/sdfaccel --lib-dir "$HOME/.alien/lib" \
+            --file alien/lib/sdfaccel/pit_sdfaccel_test.aln --bin build/pit-sdfaccel-test
+          ./build/pit-sdfaccel-test
+          ./build/pit-sdfaccel-test --gc-size 65536
+          "$HOME/.alien/bin/alien" -O1 --strict-types \
             --lib-dir alien/lib --lib-dir "$HOME/.alien/lib" \
             --file alien/tests/wave5_comic_leaves_test.aln --bin build/wave5-comic-leaves-test
           ./build/wave5-comic-leaves-test
@@ -140,7 +149,7 @@ jobs:
             const bytes = fs.readFileSync("/tmp/ci_camera_rail_patch.wasm");
             if (bytes.length >= 32768) throw new Error("camera_rail_patch.wasm exceeds 32 KB: " + bytes.length);
             const comicBytes = fs.readFileSync("docs/wasm/comic_render.wasm");
-            if (comicBytes.length > 65536) throw new Error("comic_render.wasm exceeds 64 KB: " + comicBytes.length);
+            if (comicBytes.length > 98304) throw new Error("comic_render.wasm exceeds 96 KiB: " + comicBytes.length);
             const mod = new WebAssembly.Module(bytes);
             if (WebAssembly.Module.imports(mod).length !== 0) throw new Error("Expected 0 imports");
             WebAssembly.instantiate(bytes, {}).then(({ instance }) => {
@@ -160,8 +169,8 @@ jobs:
         run: |
           set -euo pipefail
           "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O2 --lib \
-            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 18 \
-            --lib-dir alien --lib-dir alien/lib/statemachine --lib-dir alien/lib/tilelod --lib-dir "$HOME/.alien/lib" \
+            --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 20 \
+            --lib-dir alien --lib-dir alien/lib/statemachine --lib-dir alien/lib/tilelod --lib-dir alien/lib/sdfaccel --lib-dir "$HOME/.alien/lib" \
             --file alien/comic_render_wasm.aln --out-obj /tmp/ci_comic_render.wasm
           node -e '
             const fs = require("fs");
@@ -211,6 +220,7 @@ jobs:
           set -euo pipefail
           node scripts/diorama_wasm_test.mjs
           node scripts/statemachine_tilelod_test.mjs
+          node scripts/sdfaccel_wasm_test.mjs
 
       - name: Verify lazy-loaded 0-import skel2d_pacing.wasm (< 32 KB) & ABI
         shell: bash

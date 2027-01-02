@@ -22,7 +22,7 @@ function assert(cond, msg) {
 const leafBytes = fs.readFileSync(leafWasmPath);
 const comicBytes = fs.readFileSync(comicWasmPath);
 assert(leafBytes.length < 32768, `camera_rail_patch.wasm >= 32768 B (${leafBytes.length})`);
-assert(comicBytes.length <= 65536, `comic_render.wasm exceeds 64 KB (${comicBytes.length} > 65536)`);
+assert(comicBytes.length <= 98304, `comic_render.wasm exceeds 96 KiB (${comicBytes.length} > 98304)`);
 
 const mod = new WebAssembly.Module(leafBytes);
 const imports = WebAssembly.Module.imports(mod);
@@ -126,7 +126,7 @@ const report = {
   wasmBytes: leafBytes.length,
   wasmBudgetBytes: 32768,
   comicRenderWasmBytes: comicBytes.length,
-  comicRenderWasmBudgetBytes: 65536,
+  comicRenderWasmBudgetBytes: 98304,
   importsCount: imports.length,
   exportsCount: WebAssembly.Module.exports(mod).length,
   evals,

@@ -142,6 +142,48 @@
           "finalTileUs": { "type": "integer", "minimum": 1, "default": 500 }
         }
       }
+    },
+    {
+      "name": "comic.render.receipt",
+      "description": "Render a .pipe scene via 0-import Pure-Alien sdfaccel CPU SDF (render_pipe_3d_accel_rgba, full frame or dirty-tile region) and return deterministic Pure-Alien FNV-1a 32-bit frame receipt, chained receipt, SHA-256, latency ms, and linear memory page delta.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pipeCode": { "type": "string", "description": "Inline .pipe DSL text (max 65536 bytes)." },
+          "pipePath": { "type": "string", "description": "Workspace-relative path to a .pipe file." },
+          "width": { "type": "integer", "minimum": 1, "maximum": 640, "default": 160 },
+          "height": { "type": "integer", "minimum": 1, "maximum": 480, "default": 120 },
+          "yaw": { "type": "number", "default": 0.7853981633974483 },
+          "pitch": { "type": "number", "default": 0.6154797086703874 },
+          "zoom": { "type": "number", "default": 1.0 },
+          "projMode": { "type": "integer", "enum": [0, 1], "default": 1 },
+          "mood": { "type": "string", "enum": ["scene", "day", "sunset", "night"], "default": "sunset" },
+          "dirtyRect": {
+            "type": "object",
+            "properties": {
+              "x0": { "type": "integer", "minimum": 0, "maximum": 640 },
+              "y0": { "type": "integer", "minimum": 0, "maximum": 480 },
+              "x1": { "type": "integer", "minimum": 0, "maximum": 640 },
+              "y1": { "type": "integer", "minimum": 0, "maximum": 480 }
+            }
+          },
+          "prevReceiptU32": { "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0 },
+          "tickSeq": { "type": "integer", "minimum": 0, "default": 1 }
+        }
+      }
+    },
+    {
+      "name": "comic.sdfaccel.bench",
+      "description": "Execute side-by-side SKY benchmark of Legacy vs Pure-Alien sdfaccel CPU SDF (64x48 & 160x120 + dirty 32x32 tile + optional 10,000-tick zero-growth soak) inside 0-import comic_render.wasm.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pipePath": { "type": "string", "default": "docs/scenes/alchemist_lantern_study.pipe" },
+          "runsSmall": { "type": "integer", "minimum": 3, "maximum": 30, "default": 9 },
+          "runsLarge": { "type": "integer", "minimum": 3, "maximum": 15, "default": 5 },
+          "includeSoak10k": { "type": "boolean", "default": true }
+        }
+      }
     }
   ]
 }

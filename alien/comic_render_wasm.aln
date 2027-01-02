@@ -8,6 +8,7 @@
 (import iso_diorama :as iso)
 (import statemachine :as sm)
 (import tilelod :as tl)
+(import sdfaccel :as sa)
 
 (def comic-wasm-abi-version () -> i64 2)
 
@@ -806,6 +807,528 @@
      (let ((dbuf (if (fx= dirty-count 0) "" (ffi-read-str dirty-ptr (fx* dirty-count 16)))))
        (tl/plan-dirty-bytes-packed w h tile-size dbuf dirty-count hot-px hot-py (not (fx= is-interacting 0)) budget-us draft-tile-us final-tile-us)))))
 
+;; -------------------- Accelerated BVH/AABB + Adaptive Sphere-Trace SDF Engine (Run #5) --------------------
+(type AccelPrim (tuple Prim sa/AABB))
+
+(def- build-accel-prims ((prims (list Prim)) (acc (list AccelPrim))) -> (list AccelPrim)
+  (if (null prims)
+    acc
+    (let* ((pr (car prims))
+           (c (at pr 1))
+           (d (at pr 2))
+           (bb (sa/prim-aabb (at pr 0) (vx c) (vy c) (vz c) (vx d) (vy d) (vz d) 0.025)))
+      (build-accel-prims (cdr prims) (cons (vec pr bb) acc)))))
+
+(def- accel-boxes ((aps (list AccelPrim)) (acc (list sa/AABB))) -> (list sa/AABB)
+  (if (null aps)
+    acc
+    (accel-boxes (cdr aps) (cons (at (car aps) 1) acc))))
+
+;; Zero-allocation Minkowski-expanded slab hit test for orthographic tile-beam culling!
+(def- ray-aabb-hit-expanded? ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                              (b sa/AABB) (hx f64) (hy f64) (hz f64)) -> bool
+  (let* ((bx0 (f64- (at b 0) hx))
+         (bx1 (f64+ (at b 3) hx))
+         (ax-par (f64< (fabs rdx) 1.0e-9))
+         (x-miss (and ax-par (or (f64< rox bx0) (f64> rox bx1)))))
+    (if x-miss
+      nil
+      (let* ((invx (if ax-par 0.0 (f64/ 1.0 rdx)))
+             (tx1 (if ax-par 0.1 (f64* (f64- bx0 rox) invx)))
+             (tx2 (if ax-par 42.0 (f64* (f64- bx1 rox) invx)))
+             (tlo1 (fmax 0.1 (fmin tx1 tx2)))
+             (thi1 (fmin 42.0 (fmax tx1 tx2))))
+        (if (f64> tlo1 thi1)
+          nil
+          (let* ((by0 (f64- (at b 1) hy))
+                 (by1 (f64+ (at b 4) hy))
+                 (ay-par (f64< (fabs rdy) 1.0e-9))
+                 (y-miss (and ay-par (or (f64< roy by0) (f64> roy by1)))))
+            (if y-miss
+              nil
+              (let* ((invy (if ay-par 0.0 (f64/ 1.0 rdy)))
+                     (ty1 (if ay-par tlo1 (f64* (f64- by0 roy) invy)))
+                     (ty2 (if ay-par thi1 (f64* (f64- by1 roy) invy)))
+                     (tlo2 (fmax tlo1 (fmin ty1 ty2)))
+                     (thi2 (fmin thi1 (fmax ty1 ty2))))
+                (if (f64> tlo2 thi2)
+                  nil
+                  (let* ((bz0 (f64- (at b 2) hz))
+                         (bz1 (f64+ (at b 5) hz))
+                         (az-par (f64< (fabs rdz) 1.0e-9))
+                         (z-miss (and az-par (or (f64< roz bz0) (f64> roz bz1)))))
+                    (if z-miss
+                      nil
+                      (let* ((invz (if az-par 0.0 (f64/ 1.0 rdz)))
+                             (tz1 (if az-par tlo2 (f64* (f64- bz0 roz) invz)))
+                             (tz2 (if az-par thi2 (f64* (f64- bz1 roz) invz)))
+                             (tlo3 (fmax tlo2 (fmin tz1 tz2)))
+                             (thi3 (fmin thi2 (fmax tz1 tz2))))
+                        (not (f64> tlo3 thi3))))))))))))))
+
+(def- filter-tile-prims ((aps (list AccelPrim))
+                         (cox f64) (coy f64) (coz f64) (fx f64) (fy f64) (fz f64)
+                         (hx f64) (hy f64) (hz f64) (acc (list AccelPrim))) -> (list AccelPrim)
+  (if (null aps)
+    acc
+    (let ((ap (car aps)))
+      (if (ray-aabb-hit-expanded? cox coy coz fx fy fz (at ap 1) hx hy hz)
+        (filter-tile-prims (cdr aps) cox coy coz fx fy fz hx hy hz (cons ap acc))
+        (filter-tile-prims (cdr aps) cox coy coz fx fy fz hx hy hz acc)))))
+
+;; Fast orthographic ray-AABB enter+exit using precomputed (invx, invy, invz) — ZERO divisions per pixel!
+(def- ortho-aabb-enter ((rox f64) (roy f64) (roz f64)
+                        (ax-par bool) (ay-par bool) (az-par bool)
+                        (invx f64) (invy f64) (invz f64) (b sa/AABB)) -> f64
+  (if (and ax-par (or (f64< rox (at b 0)) (f64> rox (at b 3))))
+    -1.0
+    (let* ((tx1 (if ax-par 0.1 (f64* (f64- (at b 0) rox) invx)))
+           (tx2 (if ax-par 42.0 (f64* (f64- (at b 3) rox) invx)))
+           (tlo1 (fmax 0.1 (fmin tx1 tx2)))
+           (thi1 (fmin 42.0 (fmax tx1 tx2))))
+      (if (or (f64> tlo1 thi1) (and ay-par (or (f64< roy (at b 1)) (f64> roy (at b 4)))))
+        -1.0
+        (let* ((ty1 (if ay-par tlo1 (f64* (f64- (at b 1) roy) invy)))
+               (ty2 (if ay-par thi1 (f64* (f64- (at b 4) roy) invy)))
+               (tlo2 (fmax tlo1 (fmin ty1 ty2)))
+               (thi2 (fmin thi1 (fmax ty1 ty2))))
+          (if (or (f64> tlo2 thi2) (and az-par (or (f64< roz (at b 2)) (f64> roz (at b 5)))))
+            -1.0
+            (let* ((tz1 (if az-par tlo2 (f64* (f64- (at b 2) roz) invz)))
+                   (tz2 (if az-par thi2 (f64* (f64- (at b 5) roz) invz)))
+                   (tlo3 (fmax tlo2 (fmin tz1 tz2)))
+                   (thi3 (fmin thi2 (fmax tz1 tz2))))
+              (if (f64> tlo3 thi3) -1.0 tlo3))))))))
+
+(def- ortho-aabb-exit ((rox f64) (roy f64) (roz f64)
+                       (ax-par bool) (ay-par bool) (az-par bool)
+                       (invx f64) (invy f64) (invz f64) (b sa/AABB)) -> f64
+  (let* ((thi1 (if ax-par 42.0 (fmin 42.0 (fmax (f64* (f64- (at b 0) rox) invx) (f64* (f64- (at b 3) rox) invx)))))
+         (thi2 (if ay-par thi1 (fmin thi1 (fmax (f64* (f64- (at b 1) roy) invy) (f64* (f64- (at b 4) roy) invy))))))
+    (if az-par thi2 (fmin thi2 (fmax (f64* (f64- (at b 2) roz) invz) (f64* (f64- (at b 5) roz) invz))))))
+
+;; Single-primitive zero-overhead sphere tracer (used whenever an 8x8 tile has only 1 active primitive!)
+(def- march-single-prim ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                         (pr Prim) (cut-axis i64) (cut-offset f64)
+                         (t0 f64) (t-exit f64) (prev-sd f64) (prev-step f64)
+                         (omega f64) (steps i64)) -> f64
+  (if (or (fx<= steps 0) (f64> t0 t-exit))
+    -1.0
+    (let* ((px (f64+ rox (f64* rdx t0)))
+           (py (f64+ roy (f64* rdy t0)))
+           (pz (f64+ roz (f64* rdz t0)))
+           (sd (sd-hit-prim-cut px py pz pr cut-axis cut-offset)))
+      (cond
+        ((and (f64> prev-step 0.0) (f64< (f64+ sd prev-sd) prev-step))
+         (march-single-prim rox roy roz rdx rdy rdz pr cut-axis cut-offset
+           (f64+ (f64- t0 prev-step) prev-sd) t-exit 0.0 0.0 1.0 (fx- steps 1)))
+        ((f64< sd 0.014) t0)
+        (t
+         (let ((step (fmax 0.02 (f64* sd omega))))
+           (march-single-prim rox roy roz rdx rdy rdz pr cut-axis cut-offset
+             (f64+ t0 step) t-exit sd step omega (fx- steps 1))))))))
+
+;; Zero-allocation scalar ray-AABB slab helpers (return raw f64; -1.0 on miss!)
+(def- ray-aabb-enter-t ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64) (b sa/AABB)) -> f64
+  (let* ((ax-par (f64< (fabs rdx) 1.0e-9))
+         (x-miss (and ax-par (or (f64< rox (at b 0)) (f64> rox (at b 3))))))
+    (if x-miss
+      -1.0
+      (let* ((invx (if ax-par 0.0 (f64/ 1.0 rdx)))
+             (tx1 (if ax-par 0.1 (f64* (f64- (at b 0) rox) invx)))
+             (tx2 (if ax-par 42.0 (f64* (f64- (at b 3) rox) invx)))
+             (tlo1 (fmax 0.1 (fmin tx1 tx2)))
+             (thi1 (fmin 42.0 (fmax tx1 tx2))))
+        (if (f64> tlo1 thi1)
+          -1.0
+          (let* ((ay-par (f64< (fabs rdy) 1.0e-9))
+                 (y-miss (and ay-par (or (f64< roy (at b 1)) (f64> roy (at b 4))))))
+            (if y-miss
+              -1.0
+              (let* ((invy (if ay-par 0.0 (f64/ 1.0 rdy)))
+                     (ty1 (if ay-par tlo1 (f64* (f64- (at b 1) roy) invy)))
+                     (ty2 (if ay-par thi1 (f64* (f64- (at b 4) roy) invy)))
+                     (tlo2 (fmax tlo1 (fmin ty1 ty2)))
+                     (thi2 (fmin thi1 (fmax ty1 ty2))))
+                (if (f64> tlo2 thi2)
+                  -1.0
+                  (let* ((az-par (f64< (fabs rdz) 1.0e-9))
+                         (z-miss (and az-par (or (f64< roz (at b 2)) (f64> roz (at b 5))))))
+                    (if z-miss
+                      -1.0
+                      (let* ((invz (if az-par 0.0 (f64/ 1.0 rdz)))
+                             (tz1 (if az-par tlo2 (f64* (f64- (at b 2) roz) invz)))
+                             (tz2 (if az-par thi2 (f64* (f64- (at b 5) roz) invz)))
+                             (tlo3 (fmax tlo2 (fmin tz1 tz2)))
+                             (thi3 (fmin thi2 (fmax tz1 tz2))))
+                        (if (f64> tlo3 thi3) -1.0 tlo3)))))))))))))
+
+(def- ray-aabb-exit-t ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64) (b sa/AABB)) -> f64
+  (let* ((thi1 (if (f64< (fabs rdx) 1.0e-9)
+                 42.0
+                 (let ((invx (f64/ 1.0 rdx)))
+                   (fmin 42.0 (fmax (f64* (f64- (at b 0) rox) invx) (f64* (f64- (at b 3) rox) invx))))))
+         (thi2 (if (f64< (fabs rdy) 1.0e-9)
+                 thi1
+                 (let ((invy (f64/ 1.0 rdy)))
+                   (fmin thi1 (fmax (f64* (f64- (at b 1) roy) invy) (f64* (f64- (at b 4) roy) invy)))))))
+    (if (f64< (fabs rdz) 1.0e-9)
+      thi2
+      (let ((invz (f64/ 1.0 rdz)))
+        (fmin thi2 (fmax (f64* (f64- (at b 2) roz) invz) (f64* (f64- (at b 5) roz) invz)))))))
+
+;; Zero-allocation inlined L_inf AABB distance lower bound (zero sqrt, zero cross-module call)
+(def- map-accel-dist ((px f64) (py f64) (pz f64) (aps (list AccelPrim))
+                      (cut-axis i64) (cut-offset f64) (best-d f64)) -> f64
+  (if (null aps)
+    best-d
+    (let* ((ap (car aps))
+           (b (at ap 1))
+           (dx (fmax (f64- (at b 0) px) (f64- px (at b 3))))
+           (dy (fmax (f64- (at b 1) py) (f64- py (at b 4))))
+           (dz (fmax (f64- (at b 2) pz) (f64- pz (at b 5))))
+           (lb (fmax 0.0 (fmax dx (fmax dy dz)))))
+      (if (not (f64< lb best-d))
+        (map-accel-dist px py pz (cdr aps) cut-axis cut-offset best-d)
+        (let* ((raw-sd (sd-prim-xyz px py pz (at ap 0)))
+               (sd (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist-xyz px py pz cut-axis cut-offset)))))
+          (map-accel-dist px py pz (cdr aps) cut-axis cut-offset (if (f64< sd best-d) sd best-d)))))))
+
+(def- map-accel-hit-prim ((px f64) (py f64) (pz f64) (aps (list AccelPrim))
+                          (cut-axis i64) (cut-offset f64) (best-d f64) (best-pr (? Prim))) -> (? Prim)
+  (if (null aps)
+    best-pr
+    (let* ((ap (car aps))
+           (b (at ap 1))
+           (dx (fmax (f64- (at b 0) px) (f64- px (at b 3))))
+           (dy (fmax (f64- (at b 1) py) (f64- py (at b 4))))
+           (dz (fmax (f64- (at b 2) pz) (f64- pz (at b 5))))
+           (lb (fmax 0.0 (fmax dx (fmax dy dz)))))
+      (if (not (f64< lb best-d))
+        (map-accel-hit-prim px py pz (cdr aps) cut-axis cut-offset best-d best-pr)
+        (let* ((pr (at ap 0))
+               (raw-sd (sd-prim-xyz px py pz pr))
+               (sd (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist-xyz px py pz cut-axis cut-offset)))))
+          (if (f64< sd best-d)
+            (map-accel-hit-prim px py pz (cdr aps) cut-axis cut-offset sd pr)
+            (map-accel-hit-prim px py pz (cdr aps) cut-axis cut-offset best-d best-pr)))))))
+
+;; Enhanced Sphere Tracing (Keinert 2014) bounded strictly to [t-enter, t-exit] with sound rollback!
+(def- march-accel-loop ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                        (aps (list AccelPrim)) (cut-axis i64) (cut-offset f64)
+                        (t0 f64) (t-exit f64) (prev-sd f64) (prev-step f64)
+                        (omega f64) (steps i64)) -> f64
+  (if (or (fx<= steps 0) (f64> t0 t-exit))
+    -1.0
+    (let* ((px (f64+ rox (f64* rdx t0)))
+           (py (f64+ roy (f64* rdy t0)))
+           (pz (f64+ roz (f64* rdz t0)))
+           (sd (map-accel-dist px py pz aps cut-axis cut-offset 999.0)))
+      (cond
+        ((and (f64> prev-step 0.0) (f64< (f64+ sd prev-sd) prev-step))
+         ;; Overshoot rollback -> step conservatively from previous safe sphere!
+         (let ((bt (f64+ (f64- t0 prev-step) prev-sd)))
+           (march-accel-loop rox roy roz rdx rdy rdz aps cut-axis cut-offset bt t-exit 0.0 0.0 1.0 (fx- steps 1))))
+        ((f64< sd 0.012) t0)
+        (t
+         (let ((step (fmax 0.02 (f64* sd omega))))
+           (march-accel-loop rox roy roz rdx rdy rdz aps cut-axis cut-offset
+             (f64+ t0 step) t-exit sd step omega (fx- steps 1))))))))
+
+(def- sd-hit-prim-cut ((px f64) (py f64) (pz f64) (pr Prim) (cut-axis i64) (cut-offset f64)) -> f64
+  (let ((raw-sd (sd-prim-xyz px py pz pr)))
+    (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist-xyz px py pz cut-axis cut-offset)))))
+
+;; Zero-allocation pixel shading: scalar AABB slab + Enhanced Sphere Tracing + 4-tap local-prim normal
+(def- shade-accel-pixel-push! ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                               (aps (list AccelPrim)) (bb sa/AABB)
+                               (is-ortho bool) (ax-par bool) (ay-par bool) (az-par bool)
+                               (invx f64) (invy f64) (invz f64)
+                               (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                               (use-mood bool) (ldir V3) (ltint V3) (amb f64) (ems-scale f64)
+                               (omega f64) (max-steps i64) (sb !strbuf)) -> !strbuf
+  (let* ((su (clamp01 (f64+ (f64* rdz 0.85) 0.15)))
+         (sr (lerp (vx hor) (vx top) su))
+         (sg (lerp (vy hor) (vy top) su))
+         (sb0 (lerp (vz hor) (vz top) su))
+         (t-enter (if is-ortho
+                    (ortho-aabb-enter rox roy roz ax-par ay-par az-par invx invy invz bb)
+                    (ray-aabb-enter-t rox roy roz rdx rdy rdz bb))))
+    (if (f64< t-enter 0.0)
+      (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb (fclamp-byte sr)) (fclamp-byte sg)) (fclamp-byte sb0)) 255)
+      (let* ((t-exit (if is-ortho
+                       (ortho-aabb-exit rox roy roz ax-par ay-par az-par invx invy invz bb)
+                       (ray-aabb-exit-t rox roy roz rdx rdy rdz bb)))
+             (single? (and (not (null aps)) (null (cdr aps))))
+             (td (if single?
+                   (march-single-prim rox roy roz rdx rdy rdz (at (car aps) 0) cut-axis cut-offset t-enter t-exit 0.0 0.0 omega max-steps)
+                   (march-accel-loop rox roy roz rdx rdy rdz aps cut-axis cut-offset t-enter t-exit 0.0 0.0 omega max-steps))))
+        (if (f64< td 0.0)
+          (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb (fclamp-byte sr)) (fclamp-byte sg)) (fclamp-byte sb0)) 255)
+          (let* ((px (f64+ rox (f64* rdx td)))
+                 (py (f64+ roy (f64* rdy td)))
+                 (pz (f64+ roz (f64* rdz td)))
+                 (pr (if single?
+                       (at (car aps) 0)
+                       (map-accel-hit-prim px py pz aps cut-axis cut-offset 999.0 nil))))
+            (if (null pr)
+              (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb (fclamp-byte sr)) (fclamp-byte sg)) (fclamp-byte sb0)) 255)
+              ;; 4-tap tetrahedron gradient evaluated directly on hit primitive (zero allocation, 18x fewer SDF evals!)
+              (let* ((e 0.008)
+                     (d1 (sd-hit-prim-cut (f64+ px e) (f64- py e) (f64- pz e) pr cut-axis cut-offset))
+                     (d2 (sd-hit-prim-cut (f64- px e) (f64- py e) (f64+ pz e) pr cut-axis cut-offset))
+                     (d3 (sd-hit-prim-cut (f64- px e) (f64+ py e) (f64- pz e) pr cut-axis cut-offset))
+                     (d4 (sd-hit-prim-cut (f64+ px e) (f64+ py e) (f64+ pz e) pr cut-axis cut-offset))
+                     (gx (f64- (f64+ d1 d4) (f64+ d2 d3)))
+                     (gy (f64- (f64+ d3 d4) (f64+ d1 d2)))
+                     (gz (f64- (f64+ d2 d4) (f64+ d1 d3)))
+                     (gl (f64sqrt (f64+ (f64* gx gx) (f64+ (f64* gy gy) (f64* gz gz)))))
+                     (invl (if (f64> gl 0.000001) (f64/ 1.0 gl) 0.0))
+                     (nx (if (f64> gl 0.000001) (f64* gx invl) 0.0))
+                     (ny (if (f64> gl 0.000001) (f64* gy invl) 0.0))
+                     (nz (if (f64> gl 0.000001) (f64* gz invl) 1.0))
+                     (ndotl (fmax 0.0 (f64+ (f64* nx (vx ldir)) (f64+ (f64* ny (vy ldir)) (f64* nz (vz ldir))))))
+                     (ndotv (f64+ (f64* nx (f64* rdx -1.0)) (f64+ (f64* ny (f64* rdy -1.0)) (f64* nz (f64* rdz -1.0)))))
+                     (rim (f64* 0.35 (fmax 0.0 (f64- 1.0 (fmax 0.0 ndotv)))))
+                     (diff (f64+ amb (f64* 0.82 ndotl)))
+                     (col (at pr 3))
+                     (emi (at pr 4))
+                     (ems (fmin 2.2 (f64* (at pr 5) ems-scale)))
+                     (r0 (if use-mood
+                           (f64+ (f64+ (f64* (f64* (vx col) diff) (vx ltint)) (f64* (vx emi) ems)) (f64* rim (vx ltint)))
+                           (f64+ (f64+ (f64* (vx col) diff) (f64* (vx emi) ems)) rim)))
+                     (g0 (if use-mood
+                           (f64+ (f64+ (f64* (f64* (vy col) diff) (vy ltint)) (f64* (vy emi) ems)) (f64* (f64* rim 0.92) (vy ltint)))
+                           (f64+ (f64+ (f64* (vy col) diff) (f64* (vy emi) ems)) (f64* rim 0.92))))
+                     (b0 (if use-mood
+                           (f64+ (f64+ (f64* (f64* (vz col) diff) (vz ltint)) (f64* (vz emi) ems)) (f64* (f64* rim 0.85) (vz ltint)))
+                           (f64+ (f64+ (f64* (vz col) diff) (f64* (vz emi) ems)) (f64* rim 0.85))))
+                     (fog-t (fclamp (f64* td (f64* fg 14.0)) 0.0 0.85)))
+                (strbuf-push-byte!
+                  (strbuf-push-byte!
+                    (strbuf-push-byte!
+                      (strbuf-push-byte! sb (fclamp-byte (clamp01 (lerp r0 sr fog-t))))
+                      (fclamp-byte (clamp01 (lerp g0 sg fog-t))))
+                    (fclamp-byte (clamp01 (lerp b0 sb0 fog-t))))
+                  255)))))))))
+
+(def- fill-sky-row-bytes ((rem i64) (r i64) (g i64) (b i64) (sb !strbuf)) -> !strbuf
+  (if (fx<= rem 0)
+    sb
+    (fill-sky-row-bytes (fx- rem 1) r g b
+      (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb r) g) b) 255))))
+
+(def- write-sky-tile-rows ((y i64) (ty1 i64) (tx0 i64) (w i64) (sky-row str) (row-len i64) (out-ptr int)) -> i64 !ffi
+  (if (fx>= y ty1)
+    0
+    (let ((_ (ffi-write-bytes (+ out-ptr (fx* (fx+ (fx* y w) tx0) 4)) row-len sky-row)))
+      (write-sky-tile-rows (fx+ y 1) ty1 tx0 w sky-row row-len out-ptr))))
+
+(def- render-accel-tile-row-pixels ((x i64) (tx1 i64) (y i64) (w i64) (h i64)
+                                    (aps (list AccelPrim)) (bb sa/AABB)
+                                    (ax-par bool) (ay-par bool) (az-par bool)
+                                    (invx f64) (invy f64) (invz f64)
+                                    (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                                    (hh f64) (hw f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3)
+                                    (scale f64) (asp f64) (use-mood bool) (ldir V3) (ltint V3)
+                                    (amb f64) (ems-scale f64) (omega f64) (max-steps i64)
+                                    (sb !strbuf)) -> !strbuf
+  (cond
+    ((fx>= x tx1) sb)
+    ((fx= proj-mode 1)
+     (let* ((nx (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0))
+            (ny (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)))
+            (ox (f64+ (vx ro) (f64+ (f64* (vx rgt) (f64* nx hw)) (f64* (vx upv) (f64* ny hh)))))
+            (oy (f64+ (vy ro) (f64+ (f64* (vy rgt) (f64* nx hw)) (f64* (vy upv) (f64* ny hh)))))
+            (oz (f64+ (vz ro) (f64+ (f64* (vz rgt) (f64* nx hw)) (f64* (vz upv) (f64* ny hh))))))
+       (render-accel-tile-row-pixels (fx+ x 1) tx1 y w h aps bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps
+         (shade-accel-pixel-push! ox oy oz (vx fwd) (vy fwd) (vz fwd) aps bb t ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset use-mood ldir ltint amb ems-scale omega max-steps sb))))
+    (t
+     (let* ((px (f64* (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0) (f64* asp scale)))
+            (py (f64* (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)) scale))
+            (dx (f64+ (vx fwd) (f64+ (f64* (vx rgt) px) (f64* (vx upv) py))))
+            (dy (f64+ (vy fwd) (f64+ (f64* (vy rgt) px) (f64* (vy upv) py))))
+            (dz (f64+ (vz fwd) (f64+ (f64* (vz rgt) px) (f64* (vz upv) py))))
+            (dl (f64sqrt (f64+ (f64* dx dx) (f64+ (f64* dy dy) (f64* dz dz)))))
+            (invd (if (f64> dl 0.000001) (f64/ 1.0 dl) 0.0))
+            (rdx (if (f64> dl 0.000001) (f64* dx invd) 0.0))
+            (rdy (if (f64> dl 0.000001) (f64* dy invd) 0.0))
+            (rdz (if (f64> dl 0.000001) (f64* dz invd) 1.0)))
+       (render-accel-tile-row-pixels (fx+ x 1) tx1 y w h aps bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps
+         (shade-accel-pixel-push! (vx ro) (vy ro) (vz ro) rdx rdy rdz aps bb nil nil nil nil 0.0 0.0 0.0 top hor fg cut-axis cut-offset use-mood ldir ltint amb ems-scale omega max-steps sb))))))
+
+(def- render-accel-tile-rows ((y i64) (ty1 i64) (tx0 i64) (tx1 i64) (w i64) (h i64)
+                              (aps (list AccelPrim)) (bb sa/AABB)
+                              (ax-par bool) (ay-par bool) (az-par bool)
+                              (invx f64) (invy f64) (invz f64)
+                              (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                              (hh f64) (hw f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3)
+                              (scale f64) (asp f64) (use-mood bool) (ldir V3) (ltint V3)
+                              (amb f64) (ems-scale f64) (omega f64) (max-steps i64)
+                              (out-ptr int)) -> i64 !ffi
+  (if (fx>= y ty1)
+    0
+    (let* ((tw (fx- tx1 tx0))
+           (row-len (fx* tw 4))
+           (row-str (strbuf-to-str
+                      (render-accel-tile-row-pixels tx0 tx1 y w h aps bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps
+                        (strbuf-new row-len))))
+           (_ (ffi-write-bytes (+ out-ptr (fx* (fx+ (fx* y w) tx0) 4)) row-len row-str)))
+      (render-accel-tile-rows (fx+ y 1) ty1 tx0 tx1 w h aps bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps out-ptr))))
+
+(def- render-accel-tile-cols ((tx0 i64) (rx1 i64) (ty0 i64) (ty1 i64) (w i64) (h i64)
+                              (aps (list AccelPrim)) (scene-bb sa/AABB)
+                              (ax-par bool) (ay-par bool) (az-par bool)
+                              (invx f64) (invy f64) (invz f64)
+                              (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                              (hh f64) (hw f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3)
+                              (scale f64) (asp f64) (use-mood bool) (ldir V3) (ltint V3)
+                              (amb f64) (ems-scale f64) (omega f64) (max-steps i64)
+                              (sky-row-8 str) (sky-r i64) (sky-g i64) (sky-b i64) (out-ptr int)) -> i64 !ffi
+  (if (fx>= tx0 rx1)
+    0
+    (let* ((tx1 (if (fx< (fx+ tx0 8) rx1) (fx+ tx0 8) rx1))
+           (tw (fx- tx1 tx0)))
+      (if (fx= proj-mode 1)
+        ;; Exact conservative Minkowski tile-beam AABB culling for orthographic isometric rays!
+        (let* ((cx (f64* (f64 (fx+ tx0 tx1)) 0.5))
+               (cy (f64* (f64 (fx+ ty0 ty1)) 0.5))
+               (nx (f64- (f64* (f64/ cx (f64 w)) 2.0) 1.0))
+               (ny (f64- 1.0 (f64* (f64/ cy (f64 h)) 2.0)))
+               (cox (f64+ (vx ro) (f64+ (f64* (vx rgt) (f64* nx hw)) (f64* (vx upv) (f64* ny hh)))))
+               (coy (f64+ (vy ro) (f64+ (f64* (vy rgt) (f64* nx hw)) (f64* (vy upv) (f64* ny hh)))))
+               (coz (f64+ (vz ro) (f64+ (f64* (vz rgt) (f64* nx hw)) (f64* (vz upv) (f64* ny hh)))))
+               (du (f64* (f64/ (f64 tw) (f64 w)) hw))
+               (dv (f64* (f64/ (f64 (fx- ty1 ty0)) (f64 h)) hh))
+               (hx (f64+ (f64+ (f64* (fabs (vx rgt)) du) (f64* (fabs (vx upv)) dv)) 0.02))
+               (hy (f64+ (f64+ (f64* (fabs (vy rgt)) du) (f64* (fabs (vy upv)) dv)) 0.02))
+               (hz (f64+ (f64+ (f64* (fabs (vz rgt)) du) (f64* (fabs (vz upv)) dv)) 0.02))
+               (tile-aps (filter-tile-prims aps cox coy coz (vx fwd) (vy fwd) (vz fwd) hx hy hz nil)))
+          (if (null tile-aps)
+            (let* ((row-len (fx* tw 4))
+                   (srow (if (fx= tw 8) sky-row-8 (strbuf-to-str (fill-sky-row-bytes tw sky-r sky-g sky-b (strbuf-new row-len)))))
+                   (_ (write-sky-tile-rows ty0 ty1 tx0 w srow row-len out-ptr)))
+              (render-accel-tile-cols tx1 rx1 ty0 ty1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr))
+            (let* ((tbb-opt (sa/aabb-list-bounds (accel-boxes tile-aps nil)))
+                   (tbb (if (null tbb-opt) scene-bb tbb-opt))
+                   (_ (render-accel-tile-rows ty0 ty1 tx0 tx1 w h tile-aps tbb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps out-ptr)))
+              (render-accel-tile-cols tx1 rx1 ty0 ty1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr))))
+        (let ((_ (render-accel-tile-rows ty0 ty1 tx0 tx1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps out-ptr)))
+          (render-accel-tile-cols tx1 rx1 ty0 ty1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr))))))
+
+(def- render-accel-tile-bands ((ty0 i64) (ry1 i64) (rx0 i64) (rx1 i64) (w i64) (h i64)
+                               (aps (list AccelPrim)) (scene-bb sa/AABB)
+                               (ax-par bool) (ay-par bool) (az-par bool)
+                               (invx f64) (invy f64) (invz f64)
+                               (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                               (hh f64) (hw f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3)
+                               (scale f64) (asp f64) (use-mood bool) (ldir V3) (ltint V3)
+                               (amb f64) (ems-scale f64) (omega f64) (max-steps i64)
+                               (sky-row-8 str) (sky-r i64) (sky-g i64) (sky-b i64) (out-ptr int)) -> i64 !ffi
+  (if (fx>= ty0 ry1)
+    0
+    (let* ((ty1 (if (fx< (fx+ ty0 8) ry1) (fx+ ty0 8) ry1))
+           (_ (render-accel-tile-cols rx0 rx1 ty0 ty1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr)))
+      (render-accel-tile-bands ty1 ry1 rx0 rx1 w h aps scene-bb ax-par ay-par az-par invx invy invz top hor fg cut-axis cut-offset hh hw proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr))))
+
+(def render-pipe-3d-accel-rgba ((dsl-ptr int) (dsl-len i64) (w i64) (h i64)
+                                (yaw f64) (pitch f64) (zoom f64) (mode-flags i64)
+                                (explode-t f64) (cut-offset f64) (part-mask i64)
+                                (virtual-t f64) (theme-t f64)
+                                (dirty-xy0 i64) (dirty-xy1 i64) (out-ptr int)) -> i64 !ffi
+  (cond
+    ((or (not (fx= (sa/validate-render-bounds w h 48) 0)) (ffi-ptr-null? out-ptr)) -1)
+    (t
+     (let* ((proj-mode (fxand mode-flags 3))
+            (cut-axis (fxand (fxshr mode-flags 2) 3))
+            (flow-mask (fxand (fxshr mode-flags 4) 7))
+            (dirty-x0 (fxand dirty-xy0 65535))
+            (dirty-y0 (fxand (fxshr dirty-xy0 16) 65535))
+            (dirty-x1 (fxand dirty-xy1 65535))
+            (dirty-y1 (fxand (fxshr dirty-xy1 16) 65535))
+            (dsl (if (or (fx<= dsl-len 0) (fx> dsl-len 65536) (ffi-ptr-null? dsl-ptr))
+                   ""
+                   (ffi-read-str dsl-ptr dsl-len)))
+            (e-scale (ease-cubic-out explode-t))
+            (sc0 (parse-scene dsl t (f64> e-scale 0.0)))
+            (cam (build-camera-basis sc0 yaw pitch zoom proj-mode))
+            (ro (at cam 0))
+            (fwd (at cam 1))
+            (rgt (at cam 2))
+            (upv (at cam 3))
+            (scale (at cam 4))
+            (cull-walls (fx= proj-mode 1))
+            (vis-prims (apply-assembly-prims (at sc0 0) e-scale part-mask cull-walls fwd nil))
+            (prims (append-flow-pulses (at sc0 7) flow-mask virtual-t vis-prims))
+            (aps (build-accel-prims prims nil))
+            (scene-bb-opt (sa/aabb-list-bounds (accel-boxes aps nil)))
+            (scene-bb (if (null scene-bb-opt) (sa/make-aabb 0.0 0.0 0.0 0.0 0.0 0.0) scene-bb-opt))
+            (use-theme (and (iso/is-finite-f64 theme-t) (iso/f64ge theme-t 0.0)))
+            (pal (if use-theme (iso/mood-palette theme-t) (vec (at sc0 1) (at sc0 2) (vnorm (v3 -0.45 -0.7 0.68)) (v3 1.0 1.0 1.0))))
+            (top (at pal 0))
+            (hor (at pal 1))
+            (ldir (at pal 2))
+            (ltint (at pal 3))
+            (amb (if use-theme (iso/mood-ambient theme-t) 0.24))
+            (ems-scale (if use-theme (iso/mood-emissive-boost theme-t) 0.16))
+            (asp (f64/ (f64 w) (f64 h)))
+            (sz (iso/safe-clamp zoom 0.35 4.0))
+            (hh (f64/ scale sz))
+            (hw (f64* hh asp))
+            (ax-par (f64< (fabs (vx fwd)) 1.0e-9))
+            (ay-par (f64< (fabs (vy fwd)) 1.0e-9))
+            (az-par (f64< (fabs (vz fwd)) 1.0e-9))
+            (invx (if ax-par 0.0 (f64/ 1.0 (vx fwd))))
+            (invy (if ay-par 0.0 (f64/ 1.0 (vy fwd))))
+            (invz (if az-par 0.0 (f64/ 1.0 (vz fwd))))
+            (scut-off (iso/safe-f64 cut-offset 0.0))
+            (omega (f64/ (f64 (sa/relax-omega-bps)) 10000.0))
+            (max-steps (if (fx= proj-mode 1) 48 40))
+            (use-full (or (fx<= dirty-x1 dirty-x0) (fx<= dirty-y1 dirty-y0)))
+            (rect (if use-full (vec 0 0 w h) (sa/clamp-tile-rect dirty-x0 dirty-y0 dirty-x1 dirty-y1 w h)))
+            (su (clamp01 (f64+ (f64* (vz fwd) 0.85) 0.15)))
+            (sky-r (fclamp-byte (lerp (vx hor) (vx top) su)))
+            (sky-g (fclamp-byte (lerp (vy hor) (vy top) su)))
+            (sky-b (fclamp-byte (lerp (vz hor) (vz top) su)))
+            (sky-row-8 (strbuf-to-str (fill-sky-row-bytes 8 sky-r sky-g sky-b (strbuf-new 32))))
+            (_ (render-accel-tile-bands (at rect 1) (at rect 3) (at rect 0) (at rect 2) w h aps scene-bb ax-par ay-par az-par invx invy invz top hor (at sc0 3) cut-axis scut-off hh hw proj-mode ro fwd rgt upv scale asp use-theme ldir ltint amb ems-scale omega max-steps sky-row-8 sky-r sky-g sky-b out-ptr)))
+       (len prims)))))
+
+;; Convert unsigned 32-bit receipt [0..4294967295] to exact two's-complement signed i32 for --strict-c-abi!
+(def- u32->c-i32 ((u i64)) -> i64
+  (let ((m (fxand u 4294967295)))
+    (if (fx>= m 2147483648) (fx- m 4294967296) m)))
+
+;; Chunked zero-growth FNV-1a 32-bit frame receipt over linear memory RGBA buffer
+(def- hash-mem-chunks ((ptr int) (rem i64) (h i64)) -> i64 !ffi
+  (if (fx<= rem 0)
+    h
+    (let* ((chunk (if (fx> rem 4096) 4096 rem))
+           (s (ffi-read-str ptr chunk))
+           (nh (sa/fnv1a-u32-bytes h s)))
+      (hash-mem-chunks (+ ptr chunk) (fx- rem chunk) nh))))
+
+(def compute-frame-receipt-u32 ((rgba-ptr int) (w i64) (h i64) (prim-count i64)
+                                (x0 i64) (y0 i64) (x1 i64) (y1 i64)) -> i64 !ffi
+  (cond
+    ((or (not (fx= (sa/validate-render-bounds w h 1) 0)) (ffi-ptr-null? rgba-ptr)) -1)
+    (t
+     (let* ((n (fx* (fx* w h) 4))
+            (h0 (sa/fnv1a-u32-bytes (sa/fnv-offset-basis) "SDFR1"))
+            (h1 (sa/fnv1a-u32-i64 h0 w))
+            (h2 (sa/fnv1a-u32-i64 h1 h))
+            (h3 (sa/fnv1a-u32-i64 h2 prim-count))
+            (h4 (sa/fnv1a-u32-i64 h3 x0))
+            (h5 (sa/fnv1a-u32-i64 h4 y0))
+            (h6 (sa/fnv1a-u32-i64 h5 x1))
+            (h7 (sa/fnv1a-u32-i64 h6 y1)))
+       (u32->c-i32 (hash-mem-chunks rgba-ptr n h7))))))
+
+(def chain-frame-receipt-u32 ((prev-receipt i64) (frame-receipt i64) (tick-seq i64)) -> i64
+  (let ((p (if (fx< prev-receipt 0) (fx+ prev-receipt 4294967296) (fxand prev-receipt 4294967295)))
+        (f (if (fx< frame-receipt 0) (fx+ frame-receipt 4294967296) (fxand frame-receipt 4294967295))))
+    (u32->c-i32 (sa/chain-receipt-u32 p f tick-seq))))
+
 (export-c "comic_wasm_abi_version" comic-wasm-abi-version () -> i32 :on-error -1)
 (export-c "sm_validate_policy" sm-validate-policy
           ((buf-ptr c-ptr) (buf-len i32)) -> i32 :on-error -6)
@@ -832,6 +1355,17 @@
            (explode-t f64) (cut-axis i32) (cut-offset f64)
            (part-mask i32) (flow-mask i32) (virtual-t f64) (theme-t f64)
            (out-ptr c-ptr)) -> i32 :on-error -1)
+(export-c "render_pipe_3d_accel_rgba" render-pipe-3d-accel-rgba
+          ((dsl-ptr c-ptr) (dsl-len i32) (w i32) (h i32)
+           (yaw f64) (pitch f64) (zoom f64) (mode-flags i32)
+           (explode-t f64) (cut-offset f64) (part-mask i32)
+           (virtual-t f64) (theme-t f64)
+           (dirty-xy0 i32) (dirty-xy1 i32) (out-ptr c-ptr)) -> i32 :on-error -1)
+(export-c "compute_frame_receipt_u32" compute-frame-receipt-u32
+          ((rgba-ptr c-ptr) (w i32) (h i32) (prim-count i32)
+           (x0 i32) (y0 i32) (x1 i32) (y1 i32)) -> i32 :on-error -1)
+(export-c "chain_frame_receipt_u32" chain-frame-receipt-u32
+          ((prev-receipt i32) (frame-receipt i32) (tick-seq i32)) -> i32 :on-error -1)
 (export-c "pick_pipe_part_at_px" pick-pipe-part-at-px
           ((dsl-ptr c-ptr) (dsl-len i32) (w i32) (h i32)
            (px i32) (py i32) (yaw f64) (pitch f64) (zoom f64)

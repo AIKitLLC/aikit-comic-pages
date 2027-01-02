@@ -253,7 +253,7 @@ const mcpReplies = await new Promise((resolve, reject) => {
   proc.stdin.end();
 });
 assert.equal(mcpReplies.length, 4);
-assert.equal(mcpReplies[0].result.tools.length, 6);
+assert.equal(mcpReplies[0].result.tools.length, 8);
 assert.equal(mcpReplies[1].result.structuredContent.state, 3);
 assert.equal(mcpReplies[1].result.structuredContent.actionName, "set_prop_mood");
 assert.equal(mcpReplies[2].result.structuredContent.tier, 0);

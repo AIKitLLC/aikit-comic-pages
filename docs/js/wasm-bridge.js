@@ -933,3 +933,83 @@ export async function validateCirclePatch(pin, existingPins = [], opts = {}) {
 
   return { ok: code === 0 && !overlap, code, overlap, uBps, vBps, rBps, frameMs, patchJson };
 }
+
+/**
+ * Accelerated Pure-Alien BVH/AABB + Enhanced Sphere Tracing CPU SDF renderer (`render_pipe_3d_accel_rgba`)
+ * with optional dirty-tile partial-frame clipping (`dirtyRect = { x0, y0, x1, y1 }`) and
+ * deterministic Pure-Alien FNV-1a 32-bit frame receipt (`compute_frame_receipt_u32`).
+ */
+export async function renderPipe3dAccelWasm(dsl, opts = {}) {
+  const ex = await ensureComicWasm();
+  const w = Math.max(1, Math.min(640, Math.floor(opts.width ?? 160)));
+  const h = Math.max(1, Math.min(480, Math.floor(opts.height ?? 120)));
+  const yaw = Number.isFinite(opts.yaw) ? opts.yaw : Math.PI / 4;
+  const pitch = Number.isFinite(opts.pitch) ? opts.pitch : Math.atan(Math.SQRT1_2);
+  const zoom = Number.isFinite(opts.zoom) ? opts.zoom : 1.0;
+  const projMode = opts.projMode === 0 ? 0 : 1;
+  const cutAxis = Math.max(0, Math.min(3, Math.floor(opts.cutAxis ?? 0)));
+  const flowMask = Math.max(0, Math.min(7, Math.floor(opts.flowMask ?? 0)));
+  const modeFlags = (projMode & 3) | ((cutAxis & 3) << 2) | ((flowMask & 7) << 4);
+  const explodeT = Number.isFinite(opts.explodeT) ? opts.explodeT : 0.0;
+  const cutOffset = Number.isFinite(opts.cutOffset) ? opts.cutOffset : 0.0;
+  const partMask = Number.isInteger(opts.partMask) ? opts.partMask : -1;
+  const virtualT = Number.isFinite(opts.virtualT) ? opts.virtualT : 0.0;
+  const themeT = Number.isFinite(opts.themeT) ? opts.themeT : 0.5;
+  const dr = opts.dirtyRect || null;
+  const rx0 = dr ? Math.max(0, Math.min(w, Math.floor(dr.x0))) : 0;
+  const ry0 = dr ? Math.max(0, Math.min(h, Math.floor(dr.y0))) : 0;
+  const rx1 = dr ? Math.max(rx0, Math.min(w, Math.floor(dr.x1))) : 0;
+  const ry1 = dr ? Math.max(ry0, Math.min(h, Math.floor(dr.y1))) : 0;
+  const dirtyXy0 = (rx0 & 0xffff) | ((ry0 & 0xffff) << 16);
+  const dirtyXy1 = (rx1 & 0xffff) | ((ry1 & 0xffff) << 16);
+
+  const dslBytes = new TextEncoder().encode(String(dsl || ""));
+  const byteLen = w * h * 4;
+  const pagesBefore = ex.memory.buffer.byteLength / 65536;
+  const pDsl = ex.alien_wasm_alloc(Math.max(1, dslBytes.length));
+  const pOut = ex.alien_wasm_alloc(byteLen);
+  try {
+    if (dslBytes.length > 0) new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+    if (opts.baseRgba && opts.baseRgba.length === byteLen) {
+      new Uint8Array(ex.memory.buffer, pOut, byteLen).set(opts.baseRgba);
+    }
+    const t0 = performance.now();
+    const primCount = ex.render_pipe_3d_accel_rgba(
+      pDsl, dslBytes.length, w, h, yaw, pitch, zoom, modeFlags,
+      explodeT, cutOffset, partMask, virtualT, themeT, dirtyXy0, dirtyXy1, pOut
+    );
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    const useFull = rx1 <= rx0 || ry1 <= ry0;
+    const bx0 = useFull ? 0 : rx0;
+    const by0 = useFull ? 0 : ry0;
+    const bx1 = useFull ? w : rx1;
+    const by1 = useFull ? h : ry1;
+    const receiptU32 = primCount >= 0
+      ? (ex.compute_frame_receipt_u32(pOut, w, h, primCount, bx0, by0, bx1, by1) >>> 0)
+      : 0;
+    const rgba = new Uint8ClampedArray(ex.memory.buffer.slice(pOut, pOut + byteLen));
+    const pagesAfter = ex.memory.buffer.byteLength / 65536;
+    return {
+      ok: primCount >= 0,
+      primCount,
+      width: w,
+      height: h,
+      elapsedMs,
+      receiptU32,
+      receiptHex: `0x${receiptU32.toString(16).padStart(8, "0")}`,
+      pagesBefore,
+      pagesAfter,
+      pageDelta: pagesAfter - pagesBefore,
+      rgba,
+    };
+  } finally {
+    ex.alien_wasm_free(pDsl, Math.max(1, dslBytes.length));
+    ex.alien_wasm_free(pOut, byteLen);
+  }
+}
+
+export async function chainFrameReceiptWasm(prevReceiptU32, frameReceiptU32, tickSeq) {
+  const ex = await ensureComicWasm();
+  const next = ex.chain_frame_receipt_u32(prevReceiptU32 | 0, frameReceiptU32 | 0, Math.floor(tickSeq) | 0) >>> 0;
+  return { receiptU32: next, receiptHex: `0x${next.toString(16).padStart(8, "0")}` };
+}
