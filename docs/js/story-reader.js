@@ -1,5 +1,5 @@
 // Draws a branching story: one segment at a time, then the reader's choices.
-import { choose, loadProgress, newProgress, options, saveProgress, scenesOf, undo } from "./story-graph.js";
+import { choose, hotspotsOf, loadProgress, newProgress, options, saveProgress, scenesOf, undo } from "./story-graph.js";
 
 const SIGNS = { "==": "=", "!=": "≠", "<": "<", "<=": "≤", ">": ">", ">=": "≥" };
 
@@ -73,9 +73,38 @@ export function createStoryReader({ graph, manifest, slug, indexSha, page }) {
   function draw() {
     const segment = graph.segments.get(progress.at.segmentId);
     const now = options(graph, progress);
+    const hotspots = hotspotsOf(graph, progress);
     const scenes = scenesOf(manifest, segment);
     const container = page.container();
     container.className = "scene-stream story-play";
+    const storyCtx = {
+      hotspots,
+      say,
+      words,
+      onChoose: (choice) => pick(choice),
+      formatUnmet: (unmet) =>
+        unmet.map((s) => `${words(graph.variables.get(s.var).label) || s.var} ${SIGNS[s.op]} ${s.value}`).join(", "),
+    };
+    const hotspotTray = hotspots.length
+      ? el("div", { class: "card diorama-hotspot-tray", role: "group", "aria-label": say("Đạo cụ tương tác trong cảnh", "Interactive scene hotspots") },
+          el("strong", { class: "small" }, say("Đạo cụ tương tác (bấm vào khung 3D hoặc chọn nút):", "Interactive props (click in 3D or pick a button):")),
+          el("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:8px;" },
+            hotspots.map((hs) => {
+              const locked = Boolean(hs.choiceId && !hs.open);
+              const label = `${words(hs.label) || `Part #${hs.partId}`}${hs.choiceId ? (hs.open ? " ↗" : " 🔒") : ""}`;
+              return el("button", {
+                type: "button",
+                class: hs.open ? "btn teal" : "btn",
+                "aria-disabled": locked ? "true" : undefined,
+                title: locked ? `${say("Chưa mở. Cần", "Locked. Needs")}: ${storyCtx.formatUnmet(hs.unmet)}` : (hs.lore ? words(hs.lore) : ""),
+                click: () => {
+                  if (hs.choiceId && hs.open && hs.choice) pick(hs.choice);
+                  else if (locked) page.toast(`${say("Chưa mở. Cần", "Locked. Needs")}: ${storyCtx.formatUnmet(hs.unmet)}`);
+                  else if (hs.lore) page.toast(`${words(hs.label)}: ${words(hs.lore)}`);
+                },
+              }, label);
+            })))
+      : null;
     container.replaceChildren(
       ...[updated && el("p", { class: "card", role: "status" }, say("Truyện đã được cập nhật nên bạn đọc lại từ đầu.", "This story was updated, so you start from the beginning.")),
         el("header", { class: "story-head" },
@@ -83,7 +112,8 @@ export function createStoryReader({ graph, manifest, slug, indexSha, page }) {
           el("span", { class: "small muted" }, `${say("Kết thúc đã mở", "Endings found")}: ${progress.endings.length}/${graph.endings.size}`),
           el("button", { type: "button", class: "btn", disabled: !progress.back.length, click: () => go(undo(progress)) }, say("Lùi một lựa chọn", "Undo last choice")),
           el("button", { type: "button", class: "btn", click: restart }, say("Đọc lại từ đầu", "Start again"))),
-        ...scenes.map(({ chapter, scene }) => page.sceneCard(chapter, scene)),
+        ...scenes.map(({ chapter, scene }) => page.sceneCard(chapter, scene, storyCtx)),
+        hotspotTray,
         !scenes.length && el("p", { class: "card muted" }, say("Đoạn này chưa có tranh.", "This part has no pictures yet.")),
         el("footer", { class: "card story-foot" }, foot(now))].filter(Boolean));
     preloadNext(now);

@@ -33,7 +33,7 @@ A single immutable `.rulb` file, wire-compatible with `rulite_store::bundle::Bun
 | `assets/chXX/cover.jpg` | `255` (Other) | Clean chapter cover artwork |
 | `assets/chXX/panel_YY.jpg` | `255` (Other) | Clean raw panel artwork (lettered dynamically in browser for VI/EN/Bilingual/Art modes) |
 | `assets/chXX/scene_YY_3d.jpg` | `255` (Other) | Reference 3D blockout render (`bob-alien`) |
-| `scenes_3d/chXX/scene_YY.pipe` | `255` (Other) | Z-up `.pipe` 3D scene source (supports optional `explode(dx,dy,dz)`, `part(N)`, and `flow(kind,x0,y0,z0,x1,y1,z1)` directives rendered via `comic_render.wasm`) |
+| `scenes_3d/chXX/scene_YY.pipe` | `255` (Other) | Z-up `.pipe` 3D scene source (supports optional `explode(dx,dy,dz)`, `part(N)` (`0..30`), `wall(1..4)` open-front dollhouse culling, and `flow(kind,x0,y0,z0,x1,y1,z1)` directives rendered & picked via `comic_render.wasm`) |
 | `scenes_3d/chXX/scene_YY.expl.json` | `1` (Manifest) | Optional `EXPL` assembly metadata (`part_id`, `explode_vec`, `label_vi`, `label_en`, `flow_links`); omitted in older `.rulb` bundles (100% backward-compatible) |
 | `story_graph.json` | `1` (Manifest) | Optional branching story (`story.graph.v1`, see below). Without it the story is read in order |
 | `workflow/SKILL.md` | `255` (Other) | Distilled playbook so Agents can reproduce/continue the story |
@@ -61,7 +61,8 @@ Optional. With this entry the reader shows one segment at a time and lets the re
 | `schema` | `story.graph.v1` |
 | `start` | Id of the first segment |
 | `variables[]` | `{id, label, min, max, initial}`, whole numbers the story remembers (at most 16) |
-| `segments[]` | `{id, title, panels: [{episodeId, from, to}]}`; `from` and `to` are scene ids. The chapter is the one whose `episode_id` equals `episodeId`, or chapter N for `chN` |
+| `segments[]` | `{id, title, panels: [{episodeId, from, to}], hotspots?: [...]}`; `from` and `to` are scene ids. The chapter is the one whose `episode_id` equals `episodeId`, or chapter N for `chN`. Optional `hotspots[]` binds clickable 3D `.pipe` props (`part(0..30)`) to tooltips, lore cards, or choices |
+| `hotspots[]` | Optional per segment (at most 31, unique `partId` in `0..30`): `{partId, label: {vi, en}, choiceId?, lore?: {vi, en}}`. When `choiceId` is set, it MUST reference a choice whose `from` equals that segment's `id`. Older `.rulb` bundles without `hotspots` remain 100% valid |
 | `choices[]` | `{id, from, to, text, auto, whenLocked, condition[], effects[]}`. `auto` moves on without asking. `whenLocked: "hide"` hides a choice whose condition is not met; otherwise it is shown locked with the reason |
 | `condition[]` | `{var, op, value}` with `== != < <= > >=`; all must hold (at most 4) |
 | `effects[]` | `{var, op, value}` with `set` or `add`; the result is kept between `min` and `max` (at most 4) |

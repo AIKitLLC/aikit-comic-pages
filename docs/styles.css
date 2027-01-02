@@ -720,3 +720,44 @@ dialog::backdrop {
 .toolbar select {
   max-width: 100%;
 }
+
+/* ---------------- Isometric Diorama Stage & Hotspot Tooltip ---------------- */
+.diorama-stage {
+  position: relative;
+}
+
+.diorama-stage canvas {
+  cursor: crosshair;
+}
+
+.diorama-stage canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.diorama-tooltip {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  max-width: calc(100% - 20px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(13, 12, 23, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.diorama-lore-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+}
+
+.diorama-hotspot-tray {
+  border-left: 3px solid var(--teal);
+}

@@ -58,13 +58,28 @@ jobs:
         shell: bash
         run: node scripts/story_graph_test.mjs
 
+      - name: Check Pure-Alien iso_diorama.aln (--strict-types --caps none) & GC tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$HOME/.alien/bin/alien-fmt" --check alien/iso_diorama.aln alien/pit_iso_diorama_test.aln alien/comic_render_wasm.aln
+          "$HOME/.alien/bin/alien" --check-only --strict-types --caps none \
+            --lib-dir alien --lib-dir "$HOME/.alien/lib" \
+            --file alien/iso_diorama.aln
+          mkdir -p build
+          "$HOME/.alien/bin/alien" -O1 --strict-types \
+            --lib-dir alien --lib-dir "$HOME/.alien/lib" \
+            --file alien/pit_iso_diorama_test.aln --bin build/pit-iso-diorama-test
+          ./build/pit-iso-diorama-test
+          ./build/pit-iso-diorama-test --gc-size 65536
+
       - name: Build & ABI-check Pure-Alien 0-import comic_render.wasm
         shell: bash
         run: |
           set -euo pipefail
-          "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O1 --lib \
+          "$HOME/.alien/bin/alien" --target wasm32 --strict-types --strict-c-abi -O2 --lib \
             --wasm-strip --wasm-no-eh --wasm-compact --wasm-min-pages 16 \
-            --lib-dir "$HOME/.alien/lib" \
+            --lib-dir alien --lib-dir "$HOME/.alien/lib" \
             --file alien/comic_render_wasm.aln --out-obj /tmp/ci_comic_render.wasm
           node -e '
             const fs = require("fs");
@@ -92,6 +107,10 @@ jobs:
               new Uint8Array(ex.memory.buffer, pAsm, asmBytes.length).set(asmBytes);
               const asmPrims = ex.render_pipe_3d_assembly_rgba(pAsm, asmBytes.length, w, h, 0.2, 0.1, 1.0, 0.7, 1, 0.5, -1, 1, 0.3, 0.0, pOut);
               if (asmPrims !== 5) throw new Error("Expected 2+3=5 assembly prims, got " + asmPrims);
+              const isoPrims = ex.render_pipe_3d_diorama_rgba(pAsm, asmBytes.length, w, h, 0.785398, 0.61548, 1.0, 1, 0.0, 0, 0.0, -1, 0, 0.0, 0.5, pOut);
+              if (isoPrims !== 2) throw new Error("Expected 2 iso prims, got " + isoPrims);
+              const picked = ex.pick_pipe_part_at_px(pAsm, asmBytes.length, w, h, 32, 24, 0.785398, 0.61548, 1.0, 1, 0.0, 0, 0.0, -1);
+              if (picked < -1 || picked > 30) throw new Error("Bad pick result: " + picked);
               freeFn(pAsm, asmBytes.length);
               const fxRet = ex.apply_comic_fx_rgba(pOut, w, h, 1);
               if (fxRet !== len) throw new Error("FX failed: " + fxRet);
@@ -103,6 +122,10 @@ jobs:
               console.log("WASM_CI_OK bytes=" + bytes.length + " prims=" + prims + " score=" + sOk);
             }).catch(e => { console.error(e); process.exit(1); });
           '
+
+      - name: Test Isometric Diorama WASM picking, 3-mood lighting & MCP stdio
+        shell: bash
+        run: node scripts/diorama_wasm_test.mjs
 
       - name: Compile-check Pure-Alien pack_tay_du_ky.aln
         shell: bash
@@ -128,7 +151,7 @@ jobs:
             echo "$BAD_FILES"
             exit 1
           fi
-          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude='*.rulb' '(/Users/[a-zA-Z0-9._-]+/|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})' docs/ alien/ scripts/ 2>/dev/null; then
+          if grep -rnE --exclude-dir=.git --exclude-dir=build --exclude='*.rulb' '(/Users/[a-zA-Z0-9._-]+/|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})' docs/ alien/ scripts/ mcp/ skills/ 2>/dev/null; then
             echo "ERROR: Leak pattern detected!"
             exit 1
           fi

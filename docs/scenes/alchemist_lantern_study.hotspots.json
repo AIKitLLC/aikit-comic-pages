@@ -1,0 +1,105 @@
+{
+  "schema": "aikit.diorama.hotspots/v1",
+  "scene": "alchemist_lantern_study",
+  "pipeFile": "docs/scenes/alchemist_lantern_study.pipe",
+  "camera": {
+    "look": [0.0, 0.0, 0.9],
+    "yaw": 0.7853981633974483,
+    "pitch": 0.6154797086703874,
+    "zoom": 1.0,
+    "projMode": 1,
+    "orthoScale": 3.8
+  },
+  "hotspots": [
+    {
+      "partId": 0,
+      "center": [0.3, 1.6, 0.39],
+      "label": { "vi": "Bàn Giả Kim", "en": "Alchemist Desk" },
+      "lore": {
+        "vi": "Mặt bàn gỗ lim hằn vết khắc công thức luyện đan và bản đồ Cầu Đèn Lồng.",
+        "en": "Ironwood workbench etched with alchemical formulas and a map of the Lantern Bridge."
+      }
+    },
+    {
+      "partId": 1,
+      "center": [1.65, 1.55, 1.55],
+      "label": { "vi": "Đèn Lồng Hổ Phách", "en": "Amber Lantern" },
+      "lore": {
+        "vi": "Ngọn đèn hổ phách giữ lửa suốt ba mùa sương mù — nguồn sáng dẫn đường khi đêm xuống.",
+        "en": "An amber lantern whose flame survives three foggy seasons — a guiding light after dusk."
+      }
+    },
+    {
+      "partId": 2,
+      "center": [0.25, 1.55, 0.92],
+      "label": { "vi": "Sổ Cổ Thuật", "en": "Ancient Grimoire" },
+      "lore": {
+        "vi": "Cuốn sổ bìa đỏ ghi chép mật khẩu mở cánh cửa bí mật phía tường Đông.",
+        "en": "A crimson ledger recording the passphrase for the secret door on the east wall."
+      }
+    },
+    {
+      "partId": 3,
+      "center": [1.8, 0.2, 0.36],
+      "label": { "vi": "Bình Chưng Cất Pha Lê", "en": "Crystal Alembic" },
+      "lore": {
+        "vi": "Tinh chất sương lam phát sáng nhẹ trong bình thủy tinh chịu nhiệt.",
+        "en": "Luminous azure dew condenses softly inside a heat-forged crystal vessel."
+      }
+    },
+    {
+      "partId": 4,
+      "center": [-1.7, 2.45, 1.0],
+      "label": { "vi": "Tủ Sách Cổ", "en": "Arcane Bookshelf" },
+      "lore": {
+        "vi": "Hàng trăm cuộn giấy chép lại hành trình của các lữ khách qua cầu cổ.",
+        "en": "Hundreds of scrolls chronicling travelers who crossed the ancient bridge."
+      }
+    },
+    {
+      "partId": 5,
+      "center": [-2.0, -0.9, 0.525],
+      "label": { "vi": "Kính Thiên Văn Đồng", "en": "Brass Telescope" },
+      "lore": {
+        "vi": "Ống kính bằng đồng hướng ra thung lũng mây để quan sát dấu hiệu bình minh.",
+        "en": "A brass spyglass aimed toward the misty valley to watch for the first light of dawn."
+      }
+    },
+    {
+      "partId": 6,
+      "center": [-1.4, 0.65, 0.46],
+      "label": { "vi": "Vạc Thảo Dược", "en": "Herbal Cauldron" },
+      "lore": {
+        "vi": "Làn khói ngọc lục bảo tỏa hương quế ấm, xua tan khí lạnh ngoài cổng làng.",
+        "en": "Emerald vapor rises with warm cinnamon scent, warding off the chill at the village gate."
+      }
+    },
+    {
+      "partId": 7,
+      "center": [2.85, -0.65, 1.05],
+      "label": { "vi": "Cánh Cửa Bí Mật", "en": "Secret Chamber Door" },
+      "lore": {
+        "vi": "Cánh cửa gỗ khắc dấu ấn ẩn sau tường Đông, dẫn thẳng ra lối tắt dưới chân cầu.",
+        "en": "A concealed timber doorway set into the east wall, leading to a shortcut beneath the bridge."
+      }
+    },
+    {
+      "partId": 8,
+      "center": [1.25, -1.65, 0.85],
+      "label": { "vi": "Quả Cầu Tinh Tú", "en": "Astral Orrery Globe" },
+      "lore": {
+        "vi": "Vòng nhật thực mạ vàng xoay quanh lõi tinh tú lam, báo trước thời khắc chuyển mùa.",
+        "en": "A gilded ecliptic ring orbits a cobalt star core, foretelling the turn of the season."
+      }
+    },
+    {
+      "partId": 9,
+      "center": [0.0, -0.55, 0.07],
+      "label": { "vi": "Thảm Cổ Ngữ", "en": "Rune Floor Rug" },
+      "lore": {
+        "vi": "Tấm thảm dệt chỉ tím đánh dấu vị trí trung tâm của phòng nghiên cứu.",
+        "en": "A violet-woven rug marking the focal circle of the study chamber."
+      }
+    }
+  ]
+}
