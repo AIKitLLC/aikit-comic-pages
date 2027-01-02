@@ -6,6 +6,8 @@
 
 (import ml.math_pure :as mp)
 (import iso_diorama :as iso)
+(import statemachine :as sm)
+(import tilelod :as tl)
 
 (def comic-wasm-abi-version () -> i64 2)
 
@@ -777,7 +779,44 @@
                  (ffi-read-str dsl-ptr dsl-len))))
       (pick-pipe-part-impl dsl w h px py yaw pitch zoom proj-mode explode-t cut-axis cut-offset part-mask))))
 
+(def sm-validate-policy ((buf-ptr int) (buf-len i64)) -> i64 !ffi
+  (cond
+    ((or (fx< buf-len 8) (fx> buf-len 1024) (ffi-ptr-null? buf-ptr)) -6)
+    (t (sm/validate-policy-bytes (ffi-read-str buf-ptr buf-len)))))
+
+(def sm-eval-tick ((buf-ptr int) (buf-len i64) (cur-state i64)
+                   (inputs-ptr int) (inputs-len i64) (max-steps i64)) -> i64 !ffi
+  (cond
+    ((or (fx< buf-len 8) (fx> buf-len 1024) (ffi-ptr-null? buf-ptr)) -6)
+    ((or (fx< inputs-len 0) (fx> inputs-len 32)) -3)
+    ((and (fx> inputs-len 0) (ffi-ptr-null? inputs-ptr)) -3)
+    (t
+     (let ((pbuf (ffi-read-str buf-ptr buf-len))
+           (ibuf (if (fx= inputs-len 0) "" (ffi-read-str inputs-ptr (fx* inputs-len 4)))))
+       (sm/eval-policy-bytes-tick pbuf cur-state ibuf max-steps)))))
+
+(def tilelod-plan-frame ((w i64) (h i64) (tile-size i64)
+                         (dirty-ptr int) (dirty-count i64)
+                         (hot-px i64) (hot-py i64) (is-interacting i64)
+                         (budget-us i64) (draft-tile-us i64) (final-tile-us i64)) -> i64 !ffi
+  (cond
+    ((or (fx< dirty-count 0) (fx> dirty-count 128)) -3)
+    ((and (fx> dirty-count 0) (ffi-ptr-null? dirty-ptr)) -3)
+    (t
+     (let ((dbuf (if (fx= dirty-count 0) "" (ffi-read-str dirty-ptr (fx* dirty-count 16)))))
+       (tl/plan-dirty-bytes-packed w h tile-size dbuf dirty-count hot-px hot-py (not (fx= is-interacting 0)) budget-us draft-tile-us final-tile-us)))))
+
 (export-c "comic_wasm_abi_version" comic-wasm-abi-version () -> i32 :on-error -1)
+(export-c "sm_validate_policy" sm-validate-policy
+          ((buf-ptr c-ptr) (buf-len i32)) -> i32 :on-error -6)
+(export-c "sm_eval_tick" sm-eval-tick
+          ((buf-ptr c-ptr) (buf-len i32) (cur-state i32)
+           (inputs-ptr c-ptr) (inputs-len i32) (max-steps i32)) -> i32 :on-error -6)
+(export-c "tilelod_plan_frame" tilelod-plan-frame
+          ((w i32) (h i32) (tile-size i32)
+           (dirty-ptr c-ptr) (dirty-count i32)
+           (hot-px i32) (hot-py i32) (is-interacting i32)
+           (budget-us i32) (draft-tile-us i32) (final-tile-us i32)) -> i32 :on-error -1)
 (export-c "render_pipe_3d_rgba" render-pipe-3d-rgba
           ((dsl-ptr c-ptr) (dsl-len i32) (w i32) (h i32)
            (yaw f64) (pitch f64) (zoom f64) (out-ptr c-ptr)) -> i32 :on-error -1)

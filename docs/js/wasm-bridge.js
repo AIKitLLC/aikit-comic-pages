@@ -288,6 +288,118 @@ export async function pickPipePartAtPx(canvas, pipeCode, px, py, opts = {}) {
   }
 }
 
+/** Validates a compact binary reactive state machine policy (<= 1,024 B) in 0-import WASM. */
+export async function smValidatePolicyWasm(policyBytes) {
+  const ex = await ensureComicWasm();
+  if (typeof ex.sm_validate_policy !== "function") return -6;
+  const bytes = policyBytes instanceof Uint8Array ? policyBytes : new Uint8Array(policyBytes || 0);
+  if (bytes.length < 8 || bytes.length > 1024) return -6;
+  const allocFn = ex.alien_wasm_alloc || ex.alloc;
+  const freeFn = ex.alien_wasm_free || ex.dealloc;
+  const ptr = allocFn(bytes.length);
+  try {
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    return ex.sm_validate_policy(ptr, bytes.length);
+  } finally {
+    freeFn(ptr, bytes.length);
+  }
+}
+
+/** Evaluates one reactive state machine tick in 0-import WASM with zero linear-memory growth. */
+export async function smEvalTickWasm(policyBytes, curState, inputs = [], maxSteps = 8) {
+  const ex = await ensureComicWasm();
+  if (typeof ex.sm_eval_tick !== "function") {
+    return { ok: false, status: -6, state: curState, steps: 0, actionKind: 0, actionArg: 0, elapsedMs: 0 };
+  }
+  const bytes = policyBytes instanceof Uint8Array ? policyBytes : new Uint8Array(policyBytes || 0);
+  const inArr = Int32Array.from(inputs.map((v) => Math.trunc(Number(v) || 0)));
+  const allocFn = ex.alien_wasm_alloc || ex.alloc;
+  const freeFn = ex.alien_wasm_free || ex.dealloc;
+  const pPtr = bytes.length > 0 ? allocFn(bytes.length) : 0;
+  const iPtr = inArr.byteLength > 0 ? allocFn(inArr.byteLength) : 0;
+  const t0 = performance.now();
+  try {
+    if (pPtr) new Uint8Array(ex.memory.buffer, pPtr, bytes.length).set(bytes);
+    if (iPtr) new Uint8Array(ex.memory.buffer, iPtr, inArr.byteLength).set(new Uint8Array(inArr.buffer));
+    const packed = ex.sm_eval_tick(pPtr, bytes.length, curState, iPtr, inArr.length, maxSteps);
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    if (packed < 0) return { ok: false, status: packed, state: curState, steps: 0, actionKind: 0, actionArg: 0, elapsedMs };
+    return {
+      ok: true,
+      status: 0,
+      state: packed & 63,
+      steps: (packed >> 6) & 15,
+      actionKind: (packed >> 10) & 15,
+      actionArg: (packed >> 14) & 255,
+      elapsedMs,
+    };
+  } finally {
+    if (pPtr) freeFn(pPtr, bytes.length);
+    if (iPtr) freeFn(iPtr, inArr.byteLength);
+  }
+}
+
+/** Schedules 2-tier Draft/Final Tile-LOD frame parameters in 0-import WASM. */
+export async function tilelodPlanFrameWasm({
+  width,
+  height,
+  tileSize = 32,
+  dirtyRects = [],
+  hotPx = -1,
+  hotPy = -1,
+  isInteracting = false,
+  budgetUs = 16667,
+  draftTileUs = 20,
+  finalTileUs = 500,
+}) {
+  const ex = await ensureComicWasm();
+  if (typeof ex.tilelod_plan_frame !== "function") {
+    return { ok: false, status: -1, tier: 0, tilesBudgeted: 0, dirtyTiles: 0, topPriority: 0, elapsedMs: 0 };
+  }
+  const dcount = Array.isArray(dirtyRects) ? dirtyRects.length : 0;
+  const rectWords = new Int32Array(dcount * 4);
+  for (let i = 0; i < dcount; i++) {
+    const r = dirtyRects[i] || {};
+    rectWords[i * 4] = Math.trunc(r.x || 0);
+    rectWords[i * 4 + 1] = Math.trunc(r.y || 0);
+    rectWords[i * 4 + 2] = Math.trunc(r.w || 0);
+    rectWords[i * 4 + 3] = Math.trunc(r.h || 0);
+  }
+  const allocFn = ex.alien_wasm_alloc || ex.alloc;
+  const freeFn = ex.alien_wasm_free || ex.dealloc;
+  const dPtr = rectWords.byteLength > 0 ? allocFn(rectWords.byteLength) : 0;
+  const t0 = performance.now();
+  try {
+    if (dPtr) new Uint8Array(ex.memory.buffer, dPtr, rectWords.byteLength).set(new Uint8Array(rectWords.buffer));
+    const packed = ex.tilelod_plan_frame(
+      width,
+      height,
+      tileSize,
+      dPtr,
+      dcount,
+      hotPx,
+      hotPy,
+      isInteracting ? 1 : 0,
+      budgetUs,
+      draftTileUs,
+      finalTileUs
+    );
+    const elapsedMs = Number((performance.now() - t0).toFixed(4));
+    if (packed < 0) return { ok: false, status: packed, tier: 0, tilesBudgeted: 0, dirtyTiles: 0, topPriority: 0, elapsedMs };
+    return {
+      ok: true,
+      status: 0,
+      tier: packed & 1,
+      tilesBudgeted: (packed >> 1) & 1023,
+      dirtyTiles: (packed >> 11) & 1023,
+      topPriority: ((packed >> 21) & 1023) << 1,
+      elapsedMs,
+    };
+  } finally {
+    if (dPtr) freeFn(dPtr, rectWords.byteLength);
+  }
+}
+
 export async function score36QuickWasm(scene) {
   const ex = await ensureComicWasm();
   const enc = new TextEncoder();
