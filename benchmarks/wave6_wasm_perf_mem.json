@@ -1,0 +1,40 @@
+{
+  "schema": "aikit.comic.wave6.wasm_bench/v1",
+  "wasmModule": "docs/wasm/skel2d_pacing.wasm",
+  "wasmBytes": 27243,
+  "wasmLimitBytes": 32768,
+  "wasmSha256": "8268e129fe161524edc4c4b7105cf1adbbdab22e7f4c54e724601d8fd8d390ee",
+  "imports": 0,
+  "exports": 27,
+  "abiVersion": 1,
+  "coreComicRenderWasmBytes": 65378,
+  "coreComicRenderWasmSha256": "bc11dd67e78a59e35a3325914ea649d96fa7c562af9b7bc7b7a96a85e15f0052",
+  "coreComicRenderUnchanged": true,
+  "iterations": 1000,
+  "linearMemBeforeBytes": 720896,
+  "linearMemAfterBytes": 720896,
+  "linearMemGrowthBytes": 0,
+  "timingsMs": {
+    "skel2dSolveIk": {
+      "p50": 0.0056,
+      "p95": 0.012
+    },
+    "skel2dFk2Bone": {
+      "p50": 0.0036,
+      "p95": 0.004
+    },
+    "skel2dStepSway": {
+      "p50": 0.0014,
+      "p95": 0.0019
+    },
+    "pacingEvalPacked": {
+      "p50": 0.0004,
+      "p95": 0.0005
+    }
+  },
+  "nodeRssStartBytes": 58064896,
+  "nodeRssEndBytes": 66879488,
+  "nodeRssStartMiB": 55.375,
+  "nodeRssEndMiB": 63.781,
+  "sampleDigestU31": 1795324481
+}

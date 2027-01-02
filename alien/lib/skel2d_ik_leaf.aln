@@ -1,0 +1,260 @@
+;;; alien/lib/skel2d_ik_leaf.aln -- Pure-Alien (--caps none) 2D Skeletal IK, FK & Secondary Sway Leaf
+;;; Zero external imports, zero FFI, 100% deterministic IEEE-754 f64.
+;;; Supports Spine 2D / Live2D / Toon Boom style rigs:
+;;;   1. Analytical 2-bone IK solver (law of cosines, reach clamping, NaN/Inf fail-closed)
+;;;   2. 2D parent-child forward kinematics (FK)
+;;;   3. Damped spring secondary sway step for hair/cloth attachments
+
+(module skel2d_ik_leaf
+  (export IkResult
+          FkResult
+          SwayState
+          pi-f64
+          half-pi-f64
+          max-bone-len
+          max-sway-angle
+          fabs
+          fmin
+          fmax
+          f64le
+          f64ge
+          is-finite-f64
+          clamp-f64
+          wrap-angle-pi
+          sin-rad
+          cos-rad
+          atan2-rad
+          acos-clamped
+          fk-2bone
+          solve-2bone-ik
+          step-sway-spring)
+
+  ;; -------------------- Types --------------------
+  ;; IkResult: (status, shoulder-rad, elbow-rad, end-x, end-y)
+  ;;   status: 0=exact, 1=clamped-far, 2=clamped-near, -1=non-finite, -2=bad-bone-len, -3=bad-bend-dir
+  (type IkResult (tuple i64 f64 f64 f64 f64))
+  ;; FkResult: (status, elbow-x, elbow-y, end-x, end-y)
+  ;;   status: 0=ok, -1=non-finite, -2=bad-bone-len
+  (type FkResult (tuple i64 f64 f64 f64 f64))
+  ;; SwayState: (status, angle-rad, vel-rad-s)
+  ;;   status: 0=ok, 1=clamped-angle, -1=non-finite, -2=bad-spring-params, -3=bad-dt, -4=bad-max-angle
+  (type SwayState (tuple i64 f64 f64))
+
+  ;; -------------------- Constants --------------------
+  (def pi-f64 () -> f64 3.141592653589793)
+  (def half-pi-f64 () -> f64 1.5707963267948966)
+  (def max-bone-len () -> f64 10000.0)
+  (def max-sway-angle () -> f64 3.141592653589793)
+
+  ;; -------------------- Safe Scalar Helpers --------------------
+  (def fabs ((x f64)) -> f64
+    (if (f64< x 0.0) (f64- 0.0 x) x))
+
+  (def fmin ((a f64) (b f64)) -> f64
+    (if (f64< a b) a b))
+
+  (def fmax ((a f64) (b f64)) -> f64
+    (if (f64> a b) a b))
+
+  (def f64le ((a f64) (b f64)) -> bool
+    (or (f64< a b) (f64= a b)))
+
+  (def f64ge ((a f64) (b f64)) -> bool
+    (or (f64> a b) (f64= a b)))
+
+  (def is-finite-f64 ((x f64)) -> bool
+    (and (f64= x x) (f64le (fabs x) 1000000000.0)))
+
+  (def clamp-f64 ((x f64) (lo f64) (hi f64)) -> f64
+    (if (not (is-finite-f64 x))
+      lo
+      (fmin hi (fmax lo x))))
+
+  ;; -------------------- Compact Zero-Import Trig --------------------
+  (def wrap-angle-pi ((a f64)) -> f64
+    (if (not (is-finite-f64 a))
+      0.0
+      (let* ((two-pi 6.283185307179586)
+             (k (f64->int (f64/ (f64+ a 3.141592653589793) two-pi)))
+             (r (f64- a (f64* (f64 k) two-pi))))
+        (cond
+          ((f64> r 3.141592653589793) (f64- r two-pi))
+          ((f64< r -3.141592653589793) (f64+ r two-pi))
+          (t r)))))
+
+  ;; Reduces x into [-pi/2, pi/2] then evaluates degree-9 odd minimax-like Taylor polynomial.
+  (def sin-rad ((x f64)) -> f64
+    (if (not (is-finite-f64 x))
+      0.0
+      (let* ((w (wrap-angle-pi x))
+             (r
+               (cond
+                 ((f64> w 1.5707963267948966) (f64- 3.141592653589793 w))
+                 ((f64< w -1.5707963267948966) (f64- -3.141592653589793 w))
+                 (t w)))
+             (u (f64* r r)))
+        (f64* r
+              (f64+ 1.0
+                    (f64* u
+                          (f64+ -0.16666666666666666
+                                (f64* u
+                                      (f64+ 0.008333333333333333
+                                            (f64* u
+                                                  (f64+ -0.0001984126984126984
+                                                        (f64* u
+                                                              (f64+ 0.0000027557319223985893
+                                                                    (f64* u -0.00000002505210838544172))))))))))))))
+
+  (def cos-rad ((x f64)) -> f64
+    (sin-rad (f64+ x 1.5707963267948966)))
+
+  ;; Small-range atan polynomial for |u| <= tan(pi/12) = 0.26794919.
+  (def- atan-small ((u f64)) -> f64
+    (let ((u2 (f64* u u)))
+      (f64* u
+            (f64+ 1.0
+                  (f64* u2
+                        (f64+ -0.3333333333333333
+                              (f64* u2
+                                    (f64+ 0.2
+                                          (f64* u2
+                                                (f64+ -0.14285714285714285
+                                                      (f64* u2 0.1111111111111111)))))))))))
+
+  ;; atan on [0, 1] using pi/6 reduction when x > tan(pi/12).
+  (def- atan-unit-pos ((x f64)) -> f64
+    (if (f64> x 0.2679491924311227)
+      (let* ((s3 1.7320508075688772)
+             (num (f64- (f64* x s3) 1.0))
+             (den (f64+ x s3)))
+        (f64+ 0.5235987755982988 (atan-small (f64/ num den))))
+      (atan-small x)))
+
+  (def- atan-pos ((x f64)) -> f64
+    (if (f64> x 1.0)
+      (f64- 1.5707963267948966 (atan-unit-pos (f64/ 1.0 x)))
+      (atan-unit-pos x)))
+
+  (def atan2-rad ((y f64) (x f64)) -> f64
+    (cond
+      ((or (not (is-finite-f64 y)) (not (is-finite-f64 x))) 0.0)
+      ((f64> x 0.0)
+       (if (f64< y 0.0)
+         (f64- 0.0 (atan-pos (f64/ (fabs y) x)))
+         (atan-pos (f64/ y x))))
+      ((f64< x 0.0)
+       (let ((ax (fabs x))
+             (ay (fabs y)))
+         (if (f64< y 0.0)
+           (f64- (atan-pos (f64/ ay ax)) 3.141592653589793)
+           (f64- 3.141592653589793 (atan-pos (f64/ ay ax))))))
+      ((f64> y 0.0) 1.5707963267948966)
+      ((f64< y 0.0) -1.5707963267948966)
+      (t 0.0)))
+
+  (def acos-clamped ((c f64)) -> f64
+    (if (not (is-finite-f64 c))
+      0.0
+      (let* ((cc (clamp-f64 c -1.0 1.0))
+             (s2 (fmax 0.0 (f64- 1.0 (f64* cc cc)))))
+        (atan2-rad (f64sqrt s2) cc))))
+
+  ;; -------------------- 2D Forward Kinematics --------------------
+  (def fk-2bone ((base-x f64) (base-y f64) (l1 f64) (l2 f64)
+                 (shoulder-rad f64) (elbow-rad f64)) -> FkResult
+    (cond
+      ((or (not (is-finite-f64 base-x))
+           (not (is-finite-f64 base-y))
+           (not (is-finite-f64 l1))
+           (not (is-finite-f64 l2))
+           (not (is-finite-f64 shoulder-rad))
+           (not (is-finite-f64 elbow-rad)))
+       (vec -1 0.0 0.0 0.0 0.0))
+      ((or (f64le l1 0.0) (f64> l1 10000.0)
+           (f64le l2 0.0) (f64> l2 10000.0))
+       (vec -2 0.0 0.0 0.0 0.0))
+      (t
+       (let* ((ex (f64+ base-x (f64* l1 (cos-rad shoulder-rad))))
+              (ey (f64+ base-y (f64* l1 (sin-rad shoulder-rad))))
+              (a2 (f64+ shoulder-rad elbow-rad))
+              (tx (f64+ ex (f64* l2 (cos-rad a2))))
+              (ty (f64+ ey (f64* l2 (sin-rad a2)))))
+         (vec 0 ex ey tx ty)))))
+
+  ;; -------------------- Analytical 2-Bone IK (Law of Cosines) --------------------
+  (def solve-2bone-ik ((l1 f64) (l2 f64) (tx f64) (ty f64) (bend-dir i64)) -> IkResult
+    (cond
+      ((or (not (is-finite-f64 l1))
+           (not (is-finite-f64 l2))
+           (not (is-finite-f64 tx))
+           (not (is-finite-f64 ty)))
+       (vec -1 0.0 0.0 0.0 0.0))
+      ((or (f64le l1 0.0) (f64> l1 10000.0)
+           (f64le l2 0.0) (f64> l2 10000.0))
+       (vec -2 0.0 0.0 0.0 0.0))
+      ((and (not (fx= bend-dir 1)) (not (fx= bend-dir -1)))
+       (vec -3 0.0 0.0 0.0 0.0))
+      (t
+       (let* ((max-r (f64+ l1 l2))
+              (min-r (fabs (f64- l1 l2)))
+              (d2 (f64+ (f64* tx tx) (f64* ty ty)))
+              (dist (f64sqrt d2))
+              (bd (f64 bend-dir))
+              (status
+                (cond
+                  ((f64> dist max-r) 1)
+                  ((f64< dist min-r) 2)
+                  (t 0)))
+              (r
+                (cond
+                  ((fx= status 1) max-r)
+                  ((fx= status 2) min-r)
+                  (t dist))))
+         (if (f64< r 0.000001)
+           (vec status 0.0 (f64* bd 3.141592653589793) 0.0 0.0)
+           (let* ((base (if (f64< dist 0.000001) 0.0 (atan2-rad ty tx)))
+                  (l1sq (f64* l1 l1))
+                  (l2sq (f64* l2 l2))
+                  (rsq (f64* r r))
+                  (cos-e (clamp-f64 (f64/ (f64- rsq (f64+ l1sq l2sq)) (f64* 2.0 (f64* l1 l2))) -1.0 1.0))
+                  (elbow (f64* bd (acos-clamped cos-e)))
+                  (cos-a (clamp-f64 (f64/ (f64- (f64+ l1sq rsq) l2sq) (f64* 2.0 (f64* l1 r))) -1.0 1.0))
+                  (shoulder (wrap-angle-pi (f64- base (f64* bd (acos-clamped cos-a)))))
+                  (fk (fk-2bone 0.0 0.0 l1 l2 shoulder elbow)))
+             (vec status shoulder elbow (at fk 3) (at fk 4))))))))
+
+  ;; -------------------- Damped Spring Secondary Sway (Hair / Cloth) --------------------
+  (def step-sway-spring ((angle f64) (vel f64) (target-angle f64)
+                         (stiffness f64) (damping f64) (wind f64)
+                         (dt f64) (max-angle f64)) -> SwayState
+    (cond
+      ((or (not (is-finite-f64 angle))
+           (not (is-finite-f64 vel))
+           (not (is-finite-f64 target-angle))
+           (not (is-finite-f64 stiffness))
+           (not (is-finite-f64 damping))
+           (not (is-finite-f64 wind))
+           (not (is-finite-f64 dt))
+           (not (is-finite-f64 max-angle)))
+       (vec -1 0.0 0.0))
+      ((or (f64< stiffness 0.0) (f64> stiffness 2000.0)
+           (f64< damping 0.0) (f64> damping 200.0))
+       (vec -2 0.0 0.0))
+      ((or (f64le dt 0.0) (f64> dt 0.1))
+       (vec -3 0.0 0.0))
+      ((or (f64le max-angle 0.0) (f64> max-angle 3.141592653589793))
+       (vec -4 0.0 0.0))
+      (t
+       (let* ((accel (f64+ (f64- (f64* stiffness (f64- target-angle angle))
+                                 (f64* damping vel))
+                           wind))
+              (raw-vel (clamp-f64 (f64+ vel (f64* accel dt)) -50.0 50.0))
+              (raw-ang (f64+ angle (f64* raw-vel dt)))
+              (neg-max (f64- 0.0 max-angle)))
+         (cond
+           ((f64> raw-ang max-angle)
+            (vec 1 max-angle (if (f64> raw-vel 0.0) 0.0 raw-vel)))
+           ((f64< raw-ang neg-max)
+            (vec 1 neg-max (if (f64< raw-vel 0.0) 0.0 raw-vel)))
+           (t
+            (vec 0 raw-ang raw-vel))))))))
