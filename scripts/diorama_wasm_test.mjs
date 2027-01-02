@@ -164,7 +164,7 @@ const mcpReplies = await new Promise((resolve, reject) => {
 assert.equal(mcpReplies.length, 3);
 assert.equal(mcpReplies[0].result.serverInfo.name, "aikit-comic-pages-diorama");
 assert.ok(mcpReplies[0].result.instructions.includes("lumilink-be#8033"));
-assert.equal(mcpReplies[1].result.tools.length, 6);
+assert.equal(mcpReplies[1].result.tools.length, 8);
 assert.equal(mcpReplies[2].result.structuredContent.ok, true);
 
 console.log(

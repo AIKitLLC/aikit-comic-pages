@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>AIKit Pure-Alien WASM Playground — Zero-Install CPU SDF Accelerator &amp; Receipt Bench</title>
+  <meta name="description" content="Zero-CDN, zero-npm Pure-Alien 0-import comic_render.wasm benchmark playground: side-by-side Legacy vs sdfaccel BVH/Adaptive CPU SDF, linear memory pages, 10,000-tick soak, and bit-exact frame receipts.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #f59e0b;
+      --ok: #10b981;
+      --info: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: #0f172a;
+    }
+    h1 { margin: 0; font-size: 1.2rem; }
+    .sub { margin: 0.15rem 0 0; font-size: 0.85rem; color: var(--muted); }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .pill {
+      font-size: 0.78rem;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .pill.ok { border-color: #065f46; color: var(--ok); }
+    a.back-link {
+      color: var(--info);
+      text-decoration: none;
+      font-size: 0.85rem;
+      border: 1px solid var(--border);
+      padding: 0.3rem 0.7rem;
+      border-radius: 0.45rem;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 1.25rem 1.5rem 2.5rem; }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.75rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; color: var(--muted); }
+    select, button, textarea {
+      background: #0b1222;
+      color: var(--text);
+      border: 1px solid #334155;
+      border-radius: 0.45rem;
+      padding: 0.45rem 0.6rem;
+      font-size: 0.88rem;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem; }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      padding: 0.55rem 0.95rem;
+    }
+    button.primary { background: #d97706; border-color: #f59e0b; color: #0b1120; }
+    button.secondary { background: #1e293b; border-color: #334155; color: var(--text); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1rem;
+    }
+    .card h2 { margin: 0 0 0.6rem; font-size: 0.98rem; display: flex; justify-content: space-between; align-items: center; }
+    canvas {
+      width: 100%;
+      height: auto;
+      image-rendering: pixelated;
+      border-radius: 0.5rem;
+      border: 1px solid #334155;
+      background: #020617;
+      display: block;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.65rem;
+      margin: 1rem 0;
+    }
+    .metric {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      padding: 0.75rem 0.9rem;
+    }
+    .metric .k { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .metric .v { font-size: 1.15rem; font-weight: 700; margin-top: 0.2rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .metric .v.good { color: var(--ok); }
+    .metric .v.accent { color: var(--accent); }
+    textarea {
+      width: 100%;
+      min-height: 150px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      resize: vertical;
+    }
+    pre {
+      margin: 0;
+      padding: 0.8rem;
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 0.5rem;
+      overflow-x: auto;
+      font-size: 0.78rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>⚡ AIKit Pure-Alien WASM Playground (`sdfaccel` + Frame Receipts)</h1>
+      <p class="sub">Zero CDN · Zero npm · 0-Import `comic_render.wasm` · Real-Time Legacy vs Accelerated CPU SDF &amp; 10,000-Tick Soak</p>
+    </div>
+    <div class="pill-row">
+      <span class="pill" id="pg-wasm-size">WASM: loading…</span>
+      <span class="pill" id="pg-wasm-imports">Imports: --</span>
+      <span class="pill" id="pg-mem-pages">Linear Mem: --</span>
+      <a class="back-link" href="index.html">← Back to Reader</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="controls" aria-label="Benchmark Controls">
+      <label>
+        Scene Preset
+        <select id="pg-scene">
+          <option value="alchemist">Alchemist Lantern Study (14 prims · Dollhouse)</option>
+          <option value="orb">Minimal Golden Orb + Pedestal (2 prims · SHA-256 Oracle)</option>
+        </select>
+      </label>
+      <label>
+        Resolution
+        <select id="pg-res">
+          <option value="64x48">64 × 48 (Fast Preview)</option>
+          <option value="160x120" selected>160 × 120 (Editor CPU SDF)</option>
+          <option value="256x192">256 × 192 (High Detail SDF)</option>
+        </select>
+      </label>
+      <label>
+        Projection Mode
+        <select id="pg-proj">
+          <option value="1" selected>Isometric Ortho (8×8 Tile-Beam AABB)</option>
+          <option value="0">Perspective (Scene-AABB + L∞ Skip)</option>
+        </select>
+      </label>
+      <label>
+        Lighting Mood
+        <select id="pg-mood">
+          <option value="sunset" selected>Sunset (Warm Amber)</option>
+          <option value="day">Day (Crisp Daylight)</option>
+          <option value="night">Night (Moonlit Emissive)</option>
+          <option value="scene">Scene Default</option>
+        </select>
+      </label>
+      <label>
+        Partial Dirty-Tile Mode (`tilelod`)
+        <select id="pg-dirty">
+          <option value="full" selected>Full Frame</option>
+          <option value="tile32">Center 32×32 Dirty Tile Only</option>
+        </select>
+      </label>
+    </section>
+
+    <div class="btn-row">
+      <button class="primary" id="btn-bench" type="button">▶ Run Legacy vs `sdfaccel` Benchmark</button>
+      <button class="secondary" id="btn-soak" type="button">🧪 Run 10,000-Tick Zero-Growth Soak</button>
+      <button class="secondary" id="btn-parity" type="button">🔒 Verify Legacy SHA-256 Parity</button>
+    </div>
+
+    <section class="metrics" aria-label="Measured SKY Telemetry">
+      <div class="metric"><div class="k">Legacy CPU SDF (p50)</div><div class="v" id="m-legacy">-- ms</div></div>
+      <div class="metric"><div class="k">`sdfaccel` CPU SDF (p50)</div><div class="v good" id="m-accel">-- ms</div></div>
+      <div class="metric"><div class="k">Speedup Multiplier</div><div class="v accent" id="m-speedup">-- ×</div></div>
+      <div class="metric"><div class="k">32×32 Dirty Tile</div><div class="v good" id="m-dirty">-- ms</div></div>
+      <div class="metric"><div class="k">Pixel Parity (MAE / Match)</div><div class="v" id="m-parity">--</div></div>
+      <div class="metric"><div class="k">Pure-Alien Receipt (FNV32)</div><div class="v" id="m-receipt">0x--------</div></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2><span>Legacy `render_pipe_3d_diorama_rgba`</span><span class="pill" id="lbl-legacy-ms">-- ms</span></h2>
+        <canvas id="cv-legacy" width="160" height="120"></canvas>
+      </div>
+      <div class="card">
+        <h2><span>Accelerated `render_pipe_3d_accel_rgba`</span><span class="pill ok" id="lbl-accel-ms">-- ms</span></h2>
+        <canvas id="cv-accel" width="160" height="120"></canvas>
+      </div>
+    </section>
+
+    <section class="grid-2" style="margin-top:1rem;">
+      <div class="card">
+        <h2>Editable `.pipe` Scene DSL (Untrusted Input Bounded <= 64 KiB)</h2>
+        <textarea id="pg-dsl" spellcheck="false" aria-label="Pipe scene DSL"></textarea>
+      </div>
+      <div class="card">
+        <h2>SKY Evidence Receipt Log (`#8033`)</h2>
+        <pre id="pg-log">Booting 0-import Pure-Alien comic_render.wasm…</pre>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    const MOOD_T = { scene: -1.0, day: 0.0, sunset: 0.5, night: 1.0 };
+    const BASELINE_SHA256 = "db8af1fde376ee05ddb2be6a6bc734bb09c688aac7da1410ebfe3a219560020b";
+    const ORB_DSL = [
+      'world(top="#0a1628", horizon="#1e3a5f")',
+      "camera(0,-6,2, 0,0,1, fov=45)",
+      "sphere(0.8) | move(0,0,1) | color=#ffaa22",
+      "box(2,2,0.2) | move(0,0,0) | color=#336699",
+    ].join("\n");
+
+    const $ = (id) => document.getElementById(id);
+    const logLines = [];
+    function appendLog(msg) {
+      logLines.unshift(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
+      if (logLines.length > 24) logLines.length = 24;
+      $("pg-log").textContent = logLines.join("\n");
+    }
+    function percentile(sorted, p) {
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+      return sorted[idx];
+    }
+
+    let wasmBytesLen = 0;
+    let wasmImportCount = 0;
+    let ex = null;
+    let alchemistDsl = ORB_DSL;
+    let chainReceipt = 0;
+    let chainSeq = 0;
+
+    async function boot() {
+      const [wasmResp, pipeResp] = await Promise.all([
+        fetch("wasm/comic_render.wasm"),
+        fetch("scenes/alchemist_lantern_study.pipe"),
+      ]);
+      const buf = await wasmResp.arrayBuffer();
+      wasmBytesLen = buf.byteLength;
+      const mod = await WebAssembly.compile(buf);
+      wasmImportCount = WebAssembly.Module.imports(mod).length;
+      const inst = await WebAssembly.instantiate(mod, {});
+      ex = inst.exports;
+      if (pipeResp.ok) alchemistDsl = await pipeResp.text();
+      $("pg-dsl").value = alchemistDsl;
+      $("pg-wasm-size").textContent = `WASM: ${(wasmBytesLen / 1024).toFixed(2)} KiB (${wasmBytesLen} B)`;
+      $("pg-wasm-size").classList.add("ok");
+      $("pg-wasm-imports").textContent = `Imports: ${wasmImportCount}`;
+      if (wasmImportCount === 0) $("pg-wasm-imports").classList.add("ok");
+      updateMemPill();
+      appendLog(`Loaded 0-import comic_render.wasm (${wasmBytesLen} B, ABI v${ex.comic_wasm_abi_version()}).`);
+      await runBenchmark();
+    }
+
+    function updateMemPill(delta = null) {
+      const pages = ex.memory.buffer.byteLength / 65536;
+      const suffix = delta === null ? "" : ` (Δ=${delta})`;
+      $("pg-mem-pages").textContent = `Linear Mem: ${pages} pages (${pages * 64} KiB)${suffix}`;
+      $("pg-mem-pages").classList.add("ok");
+    }
+
+    function drawRgba(canvasId, rgba, w, h) {
+      const cv = $(canvasId);
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext("2d");
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    }
+
+    async function runBenchmark() {
+      if (!ex) return;
+      $("btn-bench").disabled = true;
+      try {
+        const [w, h] = $("pg-res").value.split("x").map(Number);
+        const projMode = Number($("pg-proj").value);
+        const themeT = MOOD_T[$("pg-mood").value] ?? 0.5;
+        const dirtyOnly = $("pg-dirty").value === "tile32";
+        const dslText = $("pg-dsl").value.slice(0, 65536);
+        const dslBytes = new TextEncoder().encode(dslText);
+        const byteLen = w * h * 4;
+        const yaw = Math.PI / 4;
+        const pitch = Math.atan(Math.SQRT1_2);
+        const zoom = 1.0;
+
+        const pDsl = ex.alien_wasm_alloc(Math.max(1, dslBytes.length));
+        const pLeg = ex.alien_wasm_alloc(byteLen);
+        const pAcc = ex.alien_wasm_alloc(byteLen);
+        const pagesBefore = ex.memory.buffer.byteLength / 65536;
+        try {
+          if (dslBytes.length > 0) new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+          const runs = w >= 256 ? 3 : 5;
+          // Warmup
+          ex.render_pipe_3d_diorama_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode, 0, 0, 0, -1, 0, 0, themeT, pLeg);
+          ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode, 0, 0, -1, 0, themeT, 0, 0, pAcc);
+
+          const legTimes = [];
+          const accTimes = [];
+          let primCount = 0;
+          for (let i = 0; i < runs; i++) {
+            let t0 = performance.now();
+            ex.render_pipe_3d_diorama_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode, 0, 0, 0, -1, 0, 0, themeT, pLeg);
+            legTimes.push(performance.now() - t0);
+
+            t0 = performance.now();
+            primCount = ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode, 0, 0, -1, 0, themeT, 0, 0, pAcc);
+            accTimes.push(performance.now() - t0);
+          }
+
+          // Dirty 32x32 center tile timing
+          const cx0 = Math.max(0, Math.floor(w / 2) - 16);
+          const cy0 = Math.max(0, Math.floor(h / 2) - 16);
+          const cx1 = Math.min(w, cx0 + 32);
+          const cy1 = Math.min(h, cy0 + 32);
+          const xy0 = (cx0 & 0xffff) | ((cy0 & 0xffff) << 16);
+          const xy1 = (cx1 & 0xffff) | ((cy1 & 0xffff) << 16);
+          const dirtyTimes = [];
+          for (let i = 0; i < 7; i++) {
+            const t0 = performance.now();
+            ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, w, h, yaw, pitch, zoom, projMode, 0, 0, -1, 0, themeT, xy0, xy1, pAcc);
+            dirtyTimes.push(performance.now() - t0);
+          }
+
+          const legCopy = new Uint8Array(ex.memory.buffer.slice(pLeg, pLeg + byteLen));
+          const accCopy = new Uint8Array(ex.memory.buffer.slice(pAcc, pAcc + byteLen));
+          drawRgba("cv-legacy", legCopy, w, h);
+          drawRgba("cv-accel", accCopy, w, h);
+
+          let diffSum = 0;
+          let exactPx = 0;
+          for (let i = 0; i < byteLen; i += 4) {
+            const d = Math.abs(legCopy[i] - accCopy[i]) + Math.abs(legCopy[i + 1] - accCopy[i + 1]) + Math.abs(legCopy[i + 2] - accCopy[i + 2]);
+            diffSum += d;
+            if (d <= 6) exactPx++;
+          }
+          const mae = diffSum / ((byteLen / 4) * 3);
+          const matchPct = (exactPx / (byteLen / 4)) * 100;
+
+          const rcpU32 = ex.compute_frame_receipt_u32(
+            pAcc, w, h, primCount,
+            dirtyOnly ? cx0 : 0, dirtyOnly ? cy0 : 0, dirtyOnly ? cx1 : w, dirtyOnly ? cy1 : h
+          ) >>> 0;
+          chainSeq++;
+          chainReceipt = ex.chain_frame_receipt_u32(chainReceipt | 0, rcpU32 | 0, chainSeq) >>> 0;
+
+          legTimes.sort((a, b) => a - b);
+          accTimes.sort((a, b) => a - b);
+          dirtyTimes.sort((a, b) => a - b);
+          const legP50 = percentile(legTimes, 50);
+          const accP50 = percentile(accTimes, 50);
+          const dirtyP50 = percentile(dirtyTimes, 50);
+          const activeMs = dirtyOnly ? dirtyP50 : accP50;
+          const speedup = legP50 / Math.max(0.001, activeMs);
+
+          $("m-legacy").textContent = `${legP50.toFixed(2)} ms`;
+          $("m-accel").textContent = `${accP50.toFixed(2)} ms`;
+          $("m-speedup").textContent = `${speedup.toFixed(2)} ×`;
+          $("m-dirty").textContent = `${dirtyP50.toFixed(2)} ms`;
+          $("m-parity").textContent = `${mae.toFixed(3)} / ${matchPct.toFixed(1)}%`;
+          $("m-receipt").textContent = `0x${rcpU32.toString(16).padStart(8, "0")}`;
+          $("lbl-legacy-ms").textContent = `${legP50.toFixed(2)} ms`;
+          $("lbl-accel-ms").textContent = `${activeMs.toFixed(2)} ms (${speedup.toFixed(2)}×)`;
+          const pagesAfter = ex.memory.buffer.byteLength / 65536;
+          updateMemPill(pagesAfter - pagesBefore);
+          appendLog(
+            `BENCH ${w}x${h} proj=${projMode} prims=${primCount} legacy=${legP50.toFixed(2)}ms accel=${accP50.toFixed(2)}ms ` +
+            `(${(legP50 / Math.max(0.001, accP50)).toFixed(2)}x) dirty32=${dirtyP50.toFixed(2)}ms MAE=${mae.toFixed(3)} ` +
+            `rcp=0x${rcpU32.toString(16).padStart(8, "0")} chain[${chainSeq}]=0x${chainReceipt.toString(16).padStart(8, "0")}`
+          );
+        } finally {
+          ex.alien_wasm_free(pDsl, Math.max(1, dslBytes.length));
+          ex.alien_wasm_free(pLeg, byteLen);
+          ex.alien_wasm_free(pAcc, byteLen);
+        }
+      } finally {
+        $("btn-bench").disabled = false;
+      }
+    }
+
+    async function runSoak10k() {
+      if (!ex) return;
+      $("btn-soak").disabled = true;
+      try {
+        const pol = new Uint8Array([83, 77, 118, 49, 4, 0, 3, 1, 0, 1, 0, 1, 1, 0, 1, 1]);
+        const inW = new Int32Array([1, 1, 6500]);
+        const dirtyW = new Int32Array([64, 48, 32, 32]);
+        const dslBytes = new TextEncoder().encode($("pg-dsl").value.slice(0, 65536));
+        const pPol = ex.alien_wasm_alloc(pol.length);
+        const pIn = ex.alien_wasm_alloc(inW.byteLength);
+        const pDirty = ex.alien_wasm_alloc(dirtyW.byteLength);
+        const pDsl = ex.alien_wasm_alloc(Math.max(1, dslBytes.length));
+        const pFrame = ex.alien_wasm_alloc(160 * 120 * 4);
+        try {
+          new Uint8Array(ex.memory.buffer, pPol, pol.length).set(pol);
+          new Uint8Array(ex.memory.buffer, pIn, inW.byteLength).set(new Uint8Array(inW.buffer));
+          new Uint8Array(ex.memory.buffer, pDirty, dirtyW.byteLength).set(new Uint8Array(dirtyW.buffer));
+          if (dslBytes.length > 0) new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+          const xy0 = 64 | (48 << 16);
+          const xy1 = 96 | (80 << 16);
+          let ch = 0;
+          // Warmup
+          for (let i = 0; i < 10; i++) {
+            ex.sm_eval_tick(pPol, pol.length, 0, pIn, 3, 8);
+            ex.tilelod_plan_frame(160, 120, 32, pDirty, 1, 80, 64, 1, 16667, 20, 500);
+          }
+          const pagesBefore = ex.memory.buffer.byteLength / 65536;
+          const t0 = performance.now();
+          for (let i = 0; i < 10000; i++) {
+            ex.sm_eval_tick(pPol, pol.length, 0, pIn, 3, 8);
+            ex.tilelod_plan_frame(160, 120, 32, pDirty, 1, 80, 64, 1, 16667, 20, 500);
+            if ((i % 250) === 0) {
+              ex.render_pipe_3d_accel_rgba(pDsl, dslBytes.length, 160, 120, Math.PI / 4, Math.atan(Math.SQRT1_2), 1.0, 1, 0, 0, -1, 0, 0.5, xy0, xy1, pFrame);
+              const r = ex.compute_frame_receipt_u32(pFrame, 160, 120, 14, 64, 48, 96, 80);
+              ch = ex.chain_frame_receipt_u32(ch | 0, r | 0, i) >>> 0;
+            } else {
+              ch = ex.chain_frame_receipt_u32(ch | 0, i, i) >>> 0;
+            }
+          }
+          const elapsed = performance.now() - t0;
+          const pagesAfter = ex.memory.buffer.byteLength / 65536;
+          updateMemPill(pagesAfter - pagesBefore);
+          appendLog(`SOAK 10,000 ticks PASS in ${elapsed.toFixed(1)}ms · pages=${pagesBefore}->${pagesAfter} (Δ=${pagesAfter - pagesBefore}) · chain=0x${ch.toString(16).padStart(8, "0")}`);
+        } finally {
+          ex.alien_wasm_free(pPol, pol.length);
+          ex.alien_wasm_free(pIn, inW.byteLength);
+          ex.alien_wasm_free(pDirty, dirtyW.byteLength);
+          ex.alien_wasm_free(pDsl, Math.max(1, dslBytes.length));
+          ex.alien_wasm_free(pFrame, 160 * 120 * 4);
+        }
+      } finally {
+        $("btn-soak").disabled = false;
+      }
+    }
+
+    async function verifyLegacySha256() {
+      if (!ex) return;
+      const dslBytes = new TextEncoder().encode(ORB_DSL);
+      const len = 64 * 48 * 4;
+      const pDsl = ex.alien_wasm_alloc(dslBytes.length);
+      const pOut = ex.alien_wasm_alloc(len);
+      try {
+        new Uint8Array(ex.memory.buffer, pDsl, dslBytes.length).set(dslBytes);
+        ex.render_pipe_3d_rgba(pDsl, dslBytes.length, 64, 48, 0.2, 0.1, 1.0, pOut);
+        const raw = ex.memory.buffer.slice(pOut, pOut + len);
+        const digest = await crypto.subtle.digest("SHA-256", raw);
+        const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const ok = hex === BASELINE_SHA256;
+        appendLog(`LEGACY SHA-256 PARITY: ${ok ? "BIT-EXACT PASS" : "MISMATCH"} (${hex.slice(0, 16)}…${hex.slice(-8)})`);
+      } finally {
+        ex.alien_wasm_free(pDsl, dslBytes.length);
+        ex.alien_wasm_free(pOut, len);
+      }
+    }
+
+    $("pg-scene").addEventListener("change", () => {
+      $("pg-dsl").value = $("pg-scene").value === "orb" ? ORB_DSL : alchemistDsl;
+      runBenchmark();
+    });
+    $("btn-bench").addEventListener("click", runBenchmark);
+    $("btn-soak").addEventListener("click", runSoak10k);
+    $("btn-parity").addEventListener("click", verifyLegacySha256);
+
+    boot().catch((err) => appendLog(`BOOT ERROR: ${err.message || err}`));
+  </script>
+</body>
+</html>

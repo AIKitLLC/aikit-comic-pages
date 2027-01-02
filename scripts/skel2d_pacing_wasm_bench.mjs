@@ -17,8 +17,7 @@ const MAX_WASM_BYTES = 32 * 1024;
 const COMIC_RENDER_WASM = path.join(REPO_ROOT, "docs/wasm/comic_render.wasm");
 const DEFAULT_WASM = path.join(REPO_ROOT, "docs/wasm/skel2d_pacing.wasm");
 const DEFAULT_OUT = path.join(REPO_ROOT, "benchmarks/wave6_wasm_perf_mem.json");
-const BASELINE_COMIC_BYTES = 65378;
-const BASELINE_COMIC_SHA256 = "bc11dd67e78a59e35a3325914ea649d96fa7c562af9b7bc7b7a96a85e15f0052";
+const MAX_COMIC_RENDER_BYTES = 96 * 1024;
 
 const args = process.argv.slice(2);
 const writeJson = args.includes("--write");
@@ -36,11 +35,11 @@ function near(got, want, tol, label) {
 
 const rssStartBytes = process.memoryUsage().rss;
 
-// 0. Guard core comic_render.wasm stays untouched vs origin/main 0c0e082
+// 0. Guard core comic_render.wasm remains <= 96 KiB and 0-import
 const comicBytes = fs.readFileSync(COMIC_RENDER_WASM);
 const comicSha = crypto.createHash("sha256").update(comicBytes).digest("hex");
-assert.equal(comicBytes.length, BASELINE_COMIC_BYTES, `comic_render.wasm size changed: ${comicBytes.length}`);
-assert.equal(comicSha, BASELINE_COMIC_SHA256, `comic_render.wasm SHA-256 changed: ${comicSha}`);
+assert.ok(comicBytes.length <= MAX_COMIC_RENDER_BYTES, `comic_render.wasm exceeds 96 KiB: ${comicBytes.length}`);
+assert.equal(WebAssembly.Module.imports(new WebAssembly.Module(comicBytes)).length, 0, "comic_render.wasm must have 0 imports");
 
 // 1. Validate skel2d_pacing.wasm 0 imports, < 32 KB, ABI v1
 const wasmBytes = fs.readFileSync(wasmPath);
@@ -176,7 +175,7 @@ const report = {
   abiVersion: ex.skel2d_pacing_abi_version(),
   coreComicRenderWasmBytes: comicBytes.length,
   coreComicRenderWasmSha256: comicSha,
-  coreComicRenderUnchanged: comicBytes.length === BASELINE_COMIC_BYTES && comicSha === BASELINE_COMIC_SHA256,
+  coreComicRenderWithin96KiB: comicBytes.length <= MAX_COMIC_RENDER_BYTES,
   iterations: N,
   linearMemBeforeBytes: memBefore,
   linearMemAfterBytes: memAfter,
