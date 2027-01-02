@@ -13,6 +13,9 @@ import {
   runRulAnalytics,
   renderPipe3D,
   renderPipe3DAssembly,
+  pickPipePartAtPx,
+  DIORAMA_MOODS,
+  ISO_DEFAULT_CAMERA,
   score36QuickWasm,
   drawLetteredPanel,
 } from "./wasm-bridge.js";
@@ -50,6 +53,39 @@ flow(1, 0.55,-0.15,0.4, 0.0,-0.1,0.95)
 flow(2, 0.48,0.2,1.45, 0.0,-0.1,0.95)
 flow(3, -0.9,-0.6,1.2, 0.9,0.5,1.8)`;
 
+const DEFAULT_DIORAMA_PIPE = `# Isometric Alchemist & Lantern Study Room (Open-Front 2-Wall Dollhouse + 10 Clickable Props)
+world(top="#23122e", horizon="#d97706")
+camera((-5.6, -5.6, 5.6), (0.0, 0.0, 0.9), fov=45)
+box(6.4, 6.4, 0.24, z0=-0.24) | move(0.0, 0.0, 0.0) | part(10) | color=#2b241d
+box(0.20, 6.4, 3.0, z0=0.0) | move(-3.1, 0.0, 0.0) | wall(1) | part(10) | color=#3f332c
+box(0.20, 6.4, 3.0, z0=0.0) | move(3.1, 0.0, 0.0) | wall(2) | part(10) | color=#3f332c
+box(6.4, 0.20, 3.0, z0=0.0) | move(0.0, -3.1, 0.0) | wall(3) | part(10) | color=#362b26
+box(6.4, 0.20, 3.0, z0=0.0) | move(0.0, 3.1, 0.0) | wall(4) | part(10) | color=#362b26
+box(1.5, 0.9, 0.78, z0=0.0) | move(0.3, 1.6, 0.0) | explode(0.0, 0.5, 0.0) | part(0) | color=#7c4a2d
+sphere(0.34) | move(1.65, 1.55, 1.55) | explode(0.4, 0.4, 0.6) | part(1) | color=#fbbf24 | emissive=#f59e0b | emission=9.0
+box(0.58, 0.48, 0.24, z0=0.80) | move(0.25, 1.55, 0.0) | explode(0.0, 0.4, 0.8) | part(2) | color=#991b1b
+cyl(0.28, 0.72, z0=0.0) | move(1.8, 0.2, 0.0) | explode(0.6, 0.0, 0.3) | part(3) | color=#38bdf8 | emissive=#0ea5e9 | emission=4.5
+box(1.4, 0.55, 2.0, z0=0.0) | move(-1.7, 2.45, 0.0) | explode(-0.5, 0.7, 0.0) | part(4) | color=#5b3a24
+cyl(0.24, 1.05, z0=0.0) | move(-2.0, -0.9, 0.0) | explode(-0.6, -0.4, 0.2) | part(5) | color=#d97706
+sphere(0.46) | move(-1.4, 0.65, 0.46) | explode(-0.5, 0.0, 0.4) | part(6) | color=#1f2937 | emissive=#10b981 | emission=2.2
+box(0.24, 1.15, 2.1, z0=0.0) | move(2.85, -0.65, 0.0) | explode(0.8, 0.0, 0.0) | part(7) | color=#92400e
+torus(0.42, 0.09) | move(1.25, -1.65, 0.85) | explode(0.4, -0.5, 0.4) | part(8) | color=#fde047 | emissive=#f59e0b | emission=5.0
+sphere(0.30) | move(1.25, -1.65, 0.85) | explode(0.4, -0.5, 0.4) | part(8) | color=#3b82f6 | emissive=#60a5fa | emission=3.5
+box(1.5, 1.3, 0.14, z0=0.0) | move(0.0, -0.55, 0.0) | explode(0.0, -0.4, -0.2) | part(9) | color=#7e22ce`;
+
+const DIORAMA_PART_HOTSPOTS = [
+  { id: 0, vi: "Bàn Giả Kim", en: "Alchemist Desk", loreVi: "Mặt bàn gỗ lim hằn vết khắc công thức luyện đan và bản đồ Cầu Đèn Lồng.", loreEn: "Ironwood workbench etched with alchemical formulas and a map of the Lantern Bridge." },
+  { id: 1, vi: "Đèn Lồng Hổ Phách", en: "Amber Lantern", loreVi: "Ngọn đèn hổ phách giữ lửa suốt ba mùa sương mù — nguồn sáng dẫn đường khi đêm xuống.", loreEn: "An amber lantern whose flame survives three foggy seasons — a guiding light after dusk." },
+  { id: 2, vi: "Sổ Cổ Thuật", en: "Ancient Grimoire", loreVi: "Cuốn sổ bìa đỏ ghi chép mật khẩu mở cánh cửa bí mật phía tường Đông.", loreEn: "A crimson ledger recording the passphrase for the secret door on the east wall." },
+  { id: 3, vi: "Bình Chưng Cất Pha Lê", en: "Crystal Alembic", loreVi: "Tinh chất sương lam phát sáng nhẹ trong bình thủy tinh chịu nhiệt.", loreEn: "Luminous azure dew condenses softly inside a heat-forged crystal vessel." },
+  { id: 4, vi: "Tủ Sách Cổ", en: "Arcane Bookshelf", loreVi: "Hàng trăm cuộn giấy chép lại hành trình của các lữ khách qua cầu cổ.", loreEn: "Hundreds of scrolls chronicling travelers who crossed the ancient bridge." },
+  { id: 5, vi: "Kính Thiên Văn Đồng", en: "Brass Telescope", loreVi: "Ống kính bằng đồng hướng ra thung lũng mây để quan sát dấu hiệu bình minh.", loreEn: "A brass spyglass aimed toward the misty valley to watch for the first light of dawn." },
+  { id: 6, vi: "Vạc Thảo Dược", en: "Herbal Cauldron", loreVi: "Làn khói ngọc lục bảo tỏa hương quế ấm, xua tan khí lạnh ngoài cổng làng.", loreEn: "Emerald vapor rises with warm cinnamon scent, warding off the chill at the village gate." },
+  { id: 7, vi: "Cánh Cửa Bí Mật", en: "Secret Chamber Door", loreVi: "Cánh cửa gỗ khắc dấu ấn ẩn sau tường Đông, dẫn thẳng ra lối tắt dưới chân cầu.", loreEn: "A concealed timber doorway set into the east wall, leading to a shortcut beneath the bridge." },
+  { id: 8, vi: "Quả Cầu Tinh Tú", en: "Astral Orrery Globe", loreVi: "Vòng nhật thực mạ vàng xoay quanh lõi tinh tú lam, báo trước thời khắc chuyển mùa.", loreEn: "A gilded ecliptic ring orbits a cobalt star core, foretelling the turn of the season." },
+  { id: 9, vi: "Thảm Cổ Ngữ", en: "Rune Floor Rug", loreVi: "Tấm thảm dệt chỉ tím đánh dấu vị trí trung tâm của phòng nghiên cứu.", loreEn: "A violet-woven rug marking the focal circle of the study chamber." },
+];
+
 const ASSEMBLY_PART_LABELS = [
   { id: 0, vi: "Vỏ máy", en: "Case" },
   { id: 1, vi: "Bo mạch", en: "Mainboard" },
@@ -67,13 +103,16 @@ const state = {
   langMode: "bi",
   styleMode: "picture_book",
   viewMode: "webtoon",
+  readerMood: "scene",
   searchQuery: "",
   blobUrls: new Map(),
   imageCache: new Map(),
   studio: new StudioSyncClient(DEFAULT_STUDIO_URL),
   studioOnline: false,
-  orbit: { yaw: 0, pitch: 0.05, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 },
-  assembly: { explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 },
+  orbit: { yaw: 0, pitch: 0.05, zoom: 1.0, dragging: false, moved: false, lastX: 0, lastY: 0 },
+  assembly: { projMode: 0, explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 },
+  editorPreset: "default",
+  selectedPartId: -1,
   editorImageEl: null,
   editorUse3D: true,
   story: null,
@@ -339,7 +378,33 @@ function spokenScene(sc) {
   return [pick(sc.title_vi, sc.title_en), pick(sc.narrator_vi, sc.narrator_en), ...lines].filter(Boolean).join(". ");
 }
 
-function buildSceneCard(ch, sc) {
+function formatBiText(vi, en) {
+  if (state.langMode === "en") return en || vi || "";
+  if (state.langMode === "vi") return vi || en || "";
+  return en && vi && en !== vi ? `${vi} / ${en}` : vi || en || "";
+}
+
+function moodKeyFromT(themeT) {
+  if (themeT < 0) return "scene";
+  if (themeT < 0.25) return "day";
+  if (themeT < 0.75) return "sunset";
+  return "night";
+}
+
+function syncDioramaAddress() {
+  try {
+    const url = new URL(location.href);
+    const isoActive = state.viewMode === "diorama" || state.assembly.projMode === 1;
+    if (isoActive) url.searchParams.set("diorama", "1");
+    else url.searchParams.delete("diorama");
+    const mood = state.viewMode === "diorama" ? state.readerMood : moodKeyFromT(state.assembly.themeT);
+    if (mood && mood !== "scene") url.searchParams.set("mood", mood);
+    else url.searchParams.delete("mood");
+    history.replaceState(history.state, "", url);
+  } catch {}
+}
+
+function buildSceneCard(ch, sc, storyCtx = null) {
   const card = document.createElement("article");
   card.className = "scene-card";
 
@@ -366,7 +431,102 @@ function buildSceneCard(ch, sc) {
   head.appendChild(hRight);
   card.appendChild(head);
 
-  if (state.viewMode === "compare" && sc.render3d_entry) {
+  const segHotspots = storyCtx?.hotspots || [];
+  const wantsDiorama = (state.viewMode === "diorama" && sc.pipe_entry) || (segHotspots.length > 0 && sc.pipe_entry);
+
+  if (wantsDiorama) {
+    const stage = document.createElement("div");
+    stage.className = "wasm-canvas-box diorama-stage";
+    const cvs = document.createElement("canvas");
+    cvs.width = 384;
+    cvs.height = 288;
+    cvs.tabIndex = 0;
+    cvs.setAttribute("role", "img");
+    cvs.setAttribute("aria-label", `${spokenScene(sc)} (Isometric 3D Diorama)`);
+    const tip = document.createElement("div");
+    tip.className = "diorama-tooltip panel-hidden";
+    tip.setAttribute("role", "status");
+    tip.setAttribute("aria-live", "polite");
+    stage.append(cvs, tip);
+    card.appendChild(stage);
+
+    const loreBox = document.createElement("div");
+    loreBox.className = "diorama-lore-card panel-hidden";
+    loreBox.style.margin = "8px 12px";
+    card.appendChild(loreBox);
+
+    const localCam = { yaw: ISO_DEFAULT_CAMERA.yaw, pitch: ISO_DEFAULT_CAMERA.pitch, zoom: 1.0 };
+    const themeT = DIORAMA_MOODS[state.readerMood] ?? -1.0;
+    let pipeText = "";
+    const renderOpts = () => ({
+      yaw: localCam.yaw,
+      pitch: localCam.pitch,
+      zoom: localCam.zoom,
+      projMode: 1,
+      themeT,
+    });
+
+    state.reader.readText(sc.pipe_entry).then(async (txt) => {
+      pipeText = txt;
+      await renderPipe3DAssembly(cvs, pipeText, renderOpts());
+    }).catch(() => {});
+
+    const findHotspot = (pid) => segHotspots.find((h) => h.partId === pid) || null;
+    const toCanvasPx = (e) => {
+      const rect = cvs.getBoundingClientRect();
+      return [
+        Math.floor(((e.clientX - rect.left) / Math.max(1, rect.width)) * cvs.width),
+        Math.floor(((e.clientY - rect.top) / Math.max(1, rect.height)) * cvs.height),
+      ];
+    };
+
+    let pickPending = false;
+    cvs.addEventListener("pointermove", async (e) => {
+      if (!pipeText || pickPending) return;
+      pickPending = true;
+      try {
+        const [px, py] = toCanvasPx(e);
+        const { partId } = await pickPipePartAtPx(cvs, pipeText, px, py, renderOpts());
+        if (partId < 0) {
+          tip.classList.add("panel-hidden");
+        } else {
+          const hs = findHotspot(partId);
+          tip.textContent = hs
+            ? `${storyCtx.words(hs.label)}${hs.choiceId ? (hs.open ? " — Click để chọn / Click to branch" : " 🔒") : ""}`
+            : `part(${partId})`;
+          tip.classList.remove("panel-hidden");
+        }
+      } finally {
+        pickPending = false;
+      }
+    });
+    cvs.addEventListener("pointerleave", () => tip.classList.add("panel-hidden"));
+    cvs.addEventListener("click", async (e) => {
+      if (!pipeText) return;
+      const [px, py] = toCanvasPx(e);
+      const { partId } = await pickPipePartAtPx(cvs, pipeText, px, py, renderOpts());
+      if (partId < 0) return;
+      const hs = findHotspot(partId);
+      if (!hs) {
+        loreBox.textContent = `Đã chọn vật thể part(${partId})`;
+        loreBox.classList.remove("panel-hidden");
+        return;
+      }
+      if (hs.choiceId && hs.open && hs.choice && storyCtx?.onChoose) {
+        storyCtx.onChoose(hs.choice);
+        return;
+      }
+      if (hs.choiceId && !hs.open && storyCtx?.formatUnmet) {
+        loreBox.textContent = `${storyCtx.words(hs.label)} — ${storyCtx.say("Chưa mở. Cần", "Locked. Needs")}: ${storyCtx.formatUnmet(hs.unmet)}`;
+        loreBox.classList.remove("panel-hidden");
+        return;
+      }
+      if (hs.lore) {
+        loreBox.textContent = `${storyCtx.words(hs.label)}: ${storyCtx.words(hs.lore)}`;
+        loreBox.classList.remove("panel-hidden");
+      }
+    });
+  } else if (state.viewMode === "compare" && sc.render3d_entry) {
     const wrap = document.createElement("div");
     wrap.className = "compare-wrap";
     const img2d = document.createElement("img");
@@ -501,43 +661,77 @@ function scheduleEditorRender() {
   renderTimer = setTimeout(runEditor3DRender, 60);
 }
 
+function activeEditorParts() {
+  return state.editorPreset === "diorama" ? DIORAMA_PART_HOTSPOTS : ASSEMBLY_PART_LABELS;
+}
+
+function showEditorHotspotCard(partId) {
+  const card = $("ed-hotspot-card");
+  if (!card) return;
+  state.selectedPartId = partId;
+  if (partId < 0) {
+    card.classList.add("panel-hidden");
+    return;
+  }
+  const part = activeEditorParts().find((p) => p.id === partId);
+  const titleEl = $("ed-hotspot-title");
+  const loreEl = $("ed-hotspot-lore");
+  if (part) {
+    titleEl.textContent = `[part(${part.id})] ${formatBiText(part.vi, part.en)}`;
+    loreEl.textContent = part.loreVi || part.loreEn ? formatBiText(part.loreVi, part.loreEn) : "";
+  } else {
+    titleEl.textContent = partId === 10 ? "[part(10)] Khung phòng / Room Shell" : `[part(${partId})] Vật thể / Prop #${partId}`;
+    loreEl.textContent = "";
+  }
+  card.classList.remove("panel-hidden");
+  renderAssemblyPartsChips();
+}
+
 function renderAssemblyPartsChips() {
   const host = $("ed-parts-list");
   if (!host) return;
-  if (host.childElementCount !== ASSEMBLY_PART_LABELS.length) {
-    host.textContent = "";
-    for (const part of ASSEMBLY_PART_LABELS) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.dataset.partId = String(part.id);
-      btn.style.padding = "3px 8px";
-      btn.style.fontSize = "0.75rem";
-      btn.title = "Click: bật/tắt · Double-click: cô lập (isolate)";
-      btn.textContent = `${part.vi} / ${part.en}`;
-      btn.addEventListener("click", () => {
+  const parts = activeEditorParts();
+  host.textContent = "";
+  for (const part of parts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.partId = String(part.id);
+    btn.style.padding = "3px 8px";
+    btn.style.fontSize = "0.75rem";
+    btn.title = state.editorPreset === "diorama"
+      ? "Click: xem thông tin · Double-click: ẩn/hiện vật thể"
+      : "Click: bật/tắt · Double-click: cô lập (isolate)";
+    btn.textContent = `#${part.id} ${formatBiText(part.vi, part.en)}`;
+    const visible = (state.assembly.partMask & (1 << part.id)) !== 0;
+    const selected = state.selectedPartId === part.id;
+    btn.className = selected ? "btn teal" : visible ? "btn primary" : "btn";
+    btn.setAttribute("aria-pressed", String(state.editorPreset === "diorama" ? selected : visible));
+    btn.addEventListener("click", () => {
+      if (state.editorPreset === "diorama") {
+        showEditorHotspotCard(part.id);
+      } else {
         state.assembly.partMask ^= 1 << part.id;
         renderAssemblyPartsChips();
         scheduleEditorRender();
-      });
-      btn.addEventListener("dblclick", () => {
+      }
+    });
+    btn.addEventListener("dblclick", () => {
+      if (state.editorPreset === "diorama") {
+        state.assembly.partMask ^= 1 << part.id;
+      } else {
         state.assembly.partMask = 1 << part.id;
-        renderAssemblyPartsChips();
-        scheduleEditorRender();
-      });
-      host.appendChild(btn);
-    }
-  }
-  for (const btn of host.children) {
-    const pid = Number(btn.dataset.partId);
-    const visible = (state.assembly.partMask & (1 << pid)) !== 0;
-    btn.className = visible ? "btn primary" : "btn";
-    btn.setAttribute("aria-pressed", String(visible));
+      }
+      renderAssemblyPartsChips();
+      scheduleEditorRender();
+    });
+    host.appendChild(btn);
   }
 }
 
 function syncAssemblyControls() {
   const a = state.assembly;
   const pct = Math.round(a.explodeT * 100);
+  if ($("ed-iso-mode")) $("ed-iso-mode").checked = a.projMode === 1;
   if ($("ed-explode")) $("ed-explode").value = String(pct);
   if ($("ed-explode-val")) $("ed-explode-val").textContent = `${pct}%`;
   if ($("ed-cut-axis")) $("ed-cut-axis").value = String(a.cutAxis);
@@ -546,9 +740,7 @@ function syncAssemblyControls() {
   if ($("ed-flow-power")) $("ed-flow-power").checked = (a.flowMask & 1) !== 0;
   if ($("ed-flow-data")) $("ed-flow-data").checked = (a.flowMask & 2) !== 0;
   if ($("ed-flow-cool")) $("ed-flow-cool").checked = (a.flowMask & 4) !== 0;
-  if ($("ed-theme-mode")) {
-    $("ed-theme-mode").value = a.themeT < 0 ? "scene" : a.themeT < 0.5 ? "day" : "night";
-  }
+  if ($("ed-theme-mode")) $("ed-theme-mode").value = moodKeyFromT(a.themeT);
   renderAssemblyPartsChips();
 }
 
@@ -562,6 +754,7 @@ async function runEditor3DRender() {
       yaw: state.orbit.yaw,
       pitch: state.orbit.pitch,
       zoom: state.orbit.zoom,
+      projMode: a.projMode,
       fxStyle: fx,
       explodeT: a.explodeT,
       cutAxis: a.cutAxis,
@@ -571,7 +764,8 @@ async function runEditor3DRender() {
       virtualT: a.virtualT,
       themeT: a.themeT,
     });
-    $("ed-3d-stats").textContent = `${res.primCount} prims · ${res.elapsedMs} ms (comic_render.wasm)`;
+    const modeTag = a.projMode === 1 ? "Iso Ortho" : "Persp";
+    $("ed-3d-stats").textContent = `${res.primCount} prims · ${res.elapsedMs} ms · ${modeTag} (comic_render.wasm)`;
     if (state.editorUse3D) {
       renderEditorPreview();
     }
@@ -876,6 +1070,12 @@ function bindEvents() {
   $("btn-export-picbook-html").addEventListener("click", () => exportActiveChapterHtml("picture_book"));
   $("view-mode").addEventListener("change", (e) => {
     state.viewMode = e.target.value;
+    syncDioramaAddress();
+    renderScenes();
+  });
+  $("reader-diorama-mood")?.addEventListener("change", (e) => {
+    state.readerMood = e.target.value;
+    syncDioramaAddress();
     renderScenes();
   });
 
@@ -944,21 +1144,50 @@ function bindEvents() {
   $("ed-flow-power")?.addEventListener("change", syncFlowMask);
   $("ed-flow-data")?.addEventListener("change", syncFlowMask);
   $("ed-flow-cool")?.addEventListener("change", syncFlowMask);
+  $("ed-iso-mode")?.addEventListener("change", (e) => {
+    state.assembly.projMode = e.target.checked ? 1 : 0;
+    if (state.assembly.projMode === 1) {
+      state.orbit.yaw = ISO_DEFAULT_CAMERA.yaw;
+      state.orbit.pitch = ISO_DEFAULT_CAMERA.pitch;
+      state.orbit.zoom = ISO_DEFAULT_CAMERA.zoom;
+    }
+    syncDioramaAddress();
+    scheduleEditorRender();
+  });
   $("ed-theme-mode")?.addEventListener("change", (e) => {
     const m = e.target.value;
-    state.assembly.themeT = m === "day" ? 0.0 : m === "night" ? 1.0 : -1.0;
+    state.assembly.themeT = DIORAMA_MOODS[m] ?? -1.0;
+    syncDioramaAddress();
     scheduleEditorRender();
+  });
+  $("btn-ed-load-diorama")?.addEventListener("click", () => {
+    if ($("ed-pipe")) $("ed-pipe").value = DEFAULT_DIORAMA_PIPE;
+    state.editorPreset = "diorama";
+    state.orbit.yaw = ISO_DEFAULT_CAMERA.yaw;
+    state.orbit.pitch = ISO_DEFAULT_CAMERA.pitch;
+    state.orbit.zoom = ISO_DEFAULT_CAMERA.zoom;
+    state.assembly = { projMode: 1, explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: DIORAMA_MOODS.sunset };
+    showEditorHotspotCard(-1);
+    syncAssemblyControls();
+    syncDioramaAddress();
+    runEditor3DRender();
+    showToast("Đã nạp Phòng Giả Kim Isometric (10 đồ vật bấm chọn · Sunset Mood)");
   });
   $("btn-ed-load-assembly")?.addEventListener("click", () => {
     if ($("ed-pipe")) $("ed-pipe").value = DEFAULT_ASSEMBLY_PIPE;
-    state.assembly = { explodeT: 0.65, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 7, virtualT: 0.3, themeT: -1.0 };
+    state.editorPreset = "assembly";
+    state.assembly = { projMode: 0, explodeT: 0.65, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 7, virtualT: 0.3, themeT: -1.0 };
+    showEditorHotspotCard(-1);
     syncAssemblyControls();
+    syncDioramaAddress();
     runEditor3DRender();
     showToast("Đã nạp mẫu PC Exploded (6 bộ phận + 3 luồng Power/Data/Cooling)");
   });
   $("btn-ed-reset-assembly")?.addEventListener("click", () => {
-    state.assembly = { explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 };
+    state.assembly = { projMode: 0, explodeT: 0.0, cutAxis: 0, cutOffset: 0.0, partMask: -1, flowMask: 0, virtualT: 0.25, themeT: -1.0 };
+    showEditorHotspotCard(-1);
     syncAssemblyControls();
+    syncDioramaAddress();
     runEditor3DRender();
   });
   $("ed-preview-lang").addEventListener("change", renderEditorPreview);
@@ -996,26 +1225,94 @@ function bindEvents() {
     img.src = url;
   });
 
-  // Orbit drag & wheel zoom on 3D WASM canvas
+  // Orbit drag, wheel zoom, hover tooltip, click pick & keyboard accessibility on 3D WASM canvas
   const c3d = $("ed-canvas-3d");
+  const tip3d = $("ed-3d-tooltip");
+  let hoverPickBusy = false;
+  const edCanvasPx = (e) => {
+    const rect = c3d.getBoundingClientRect();
+    return [
+      Math.floor(((e.clientX - rect.left) / Math.max(1, rect.width)) * c3d.width),
+      Math.floor(((e.clientY - rect.top) / Math.max(1, rect.height)) * c3d.height),
+    ];
+  };
+  const edPickOpts = () => ({
+    yaw: state.orbit.yaw,
+    pitch: state.orbit.pitch,
+    zoom: state.orbit.zoom,
+    projMode: state.assembly.projMode,
+    explodeT: state.assembly.explodeT,
+    cutAxis: state.assembly.cutAxis,
+    cutOffset: state.assembly.cutOffset,
+    partMask: state.assembly.partMask,
+  });
   c3d.addEventListener("pointerdown", (e) => {
     state.orbit.dragging = true;
+    state.orbit.moved = false;
     state.orbit.lastX = e.clientX;
     state.orbit.lastY = e.clientY;
     c3d.setPointerCapture(e.pointerId);
   });
-  c3d.addEventListener("pointermove", (e) => {
-    if (!state.orbit.dragging) return;
-    const dx = e.clientX - state.orbit.lastX;
-    const dy = e.clientY - state.orbit.lastY;
-    state.orbit.lastX = e.clientX;
-    state.orbit.lastY = e.clientY;
-    state.orbit.yaw -= dx * 0.014;
-    state.orbit.pitch = Math.max(-0.5, Math.min(1.1, state.orbit.pitch + dy * 0.012));
-    scheduleEditorRender();
+  c3d.addEventListener("pointermove", async (e) => {
+    if (state.orbit.dragging) {
+      const dx = e.clientX - state.orbit.lastX;
+      const dy = e.clientY - state.orbit.lastY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) state.orbit.moved = true;
+      state.orbit.lastX = e.clientX;
+      state.orbit.lastY = e.clientY;
+      state.orbit.yaw -= dx * 0.014;
+      state.orbit.pitch = Math.max(-0.5, Math.min(1.25, state.orbit.pitch + dy * 0.012));
+      scheduleEditorRender();
+      return;
+    }
+    if (hoverPickBusy || !tip3d) return;
+    hoverPickBusy = true;
+    try {
+      const [px, py] = edCanvasPx(e);
+      const { partId, elapsedMs } = await pickPipePartAtPx(c3d, $("ed-pipe").value, px, py, edPickOpts());
+      if (partId < 0) {
+        tip3d.classList.add("panel-hidden");
+      } else {
+        const part = activeEditorParts().find((p) => p.id === partId);
+        tip3d.textContent = part
+          ? `part(${partId}) · ${formatBiText(part.vi, part.en)} (${elapsedMs} ms)`
+          : partId === 10
+          ? `part(10) · Khung phòng / Room Shell (${elapsedMs} ms)`
+          : `part(${partId}) (${elapsedMs} ms)`;
+        tip3d.classList.remove("panel-hidden");
+      }
+    } catch {
+      tip3d.classList.add("panel-hidden");
+    } finally {
+      hoverPickBusy = false;
+    }
   });
-  c3d.addEventListener("pointerup", () => { state.orbit.dragging = false; });
-  c3d.addEventListener("pointercancel", () => { state.orbit.dragging = false; });
+  c3d.addEventListener("pointerleave", () => tip3d?.classList.add("panel-hidden"));
+  c3d.addEventListener("pointerup", async (e) => {
+    const wasDrag = state.orbit.moved;
+    state.orbit.dragging = false;
+    state.orbit.moved = false;
+    if (wasDrag) return;
+    try {
+      const [px, py] = edCanvasPx(e);
+      const { partId } = await pickPipePartAtPx(c3d, $("ed-pipe").value, px, py, edPickOpts());
+      showEditorHotspotCard(partId);
+    } catch {}
+  });
+  c3d.addEventListener("pointercancel", () => { state.orbit.dragging = false; state.orbit.moved = false; });
+  c3d.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") { state.orbit.yaw -= 0.12; scheduleEditorRender(); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { state.orbit.yaw += 0.12; scheduleEditorRender(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { state.orbit.pitch = Math.min(1.25, state.orbit.pitch + 0.08); scheduleEditorRender(); e.preventDefault(); }
+    else if (e.key === "ArrowDown") { state.orbit.pitch = Math.max(-0.5, state.orbit.pitch - 0.08); scheduleEditorRender(); e.preventDefault(); }
+    else if (e.key === "Enter" || e.key === " ") {
+      const parts = activeEditorParts();
+      const idx = parts.findIndex((p) => p.id === state.selectedPartId);
+      const next = parts[(idx + 1) % parts.length];
+      if (next) showEditorHotspotCard(next.id);
+      e.preventDefault();
+    }
+  });
   c3d.addEventListener("wheel", (e) => {
     e.preventDefault();
     state.orbit.zoom = Math.max(0.5, Math.min(2.4, state.orbit.zoom * (e.deltaY < 0 ? 1.08 : 0.92)));
@@ -1078,6 +1375,23 @@ function bindEvents() {
 // ---------------- Boot ----------------
 async function boot() {
   bindEvents();
+
+  // Deterministic URL query state sync (?diorama=1&mood=day|sunset|night)
+  const bootParams = new URLSearchParams(location.search);
+  const moodParam = bootParams.get("mood");
+  if (moodParam && Object.hasOwn(DIORAMA_MOODS, moodParam)) {
+    state.readerMood = moodParam;
+    state.assembly.themeT = DIORAMA_MOODS[moodParam];
+    if ($("reader-diorama-mood")) $("reader-diorama-mood").value = moodParam;
+  }
+  if (bootParams.get("diorama") === "1") {
+    state.viewMode = "diorama";
+    if ($("view-mode")) $("view-mode").value = "diorama";
+    state.assembly.projMode = 1;
+    state.orbit.yaw = ISO_DEFAULT_CAMERA.yaw;
+    state.orbit.pitch = ISO_DEFAULT_CAMERA.pitch;
+  }
+  syncAssemblyControls();
 
   // Restore saved draft if present
   const draft = await loadDraft("latest-editor-draft");

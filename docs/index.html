@@ -52,6 +52,13 @@
           <option value="webtoon">Webtoon dọc</option>
           <option value="spread">Trang đôi 3×2</option>
           <option value="compare">Đối chiếu 3D ↔ 2D</option>
+          <option value="diorama">Isometric Diorama 3D</option>
+        </select>
+        <select id="reader-diorama-mood" aria-label="Ánh sáng Diorama (Day / Sunset / Night)">
+          <option value="scene">Mood: Cảnh gốc / Scene</option>
+          <option value="day">Mood: Ban ngày / Day</option>
+          <option value="sunset">Mood: Hoàng hôn / Sunset</option>
+          <option value="night">Mood: Đêm / Night</option>
         </select>
         <select id="story-mode" class="panel-hidden" aria-label="Cách đọc truyện rẽ nhánh">
           <option value="play">Đọc và chọn hướng đi</option>
@@ -164,15 +171,33 @@
               <span class="spacer"></span>
               <span class="small muted" id="ed-3d-stats">Kéo để xoay · Cuộn để zoom</span>
             </div>
-            <div class="wasm-canvas-box">
-              <canvas id="ed-canvas-3d" width="384" height="288"></canvas>
+            <div class="wasm-canvas-box diorama-stage">
+              <canvas id="ed-canvas-3d" width="384" height="288" tabindex="0" aria-label="Khung 3D WASM có thể xoay và bấm chọn vật thể / Interactive 3D WASM canvas"></canvas>
+              <div id="ed-3d-tooltip" class="diorama-tooltip panel-hidden" role="status" aria-live="polite"></div>
+            </div>
+            <div id="ed-hotspot-card" class="diorama-lore-card panel-hidden" role="region" aria-live="polite">
+              <strong id="ed-hotspot-title"></strong>
+              <p id="ed-hotspot-lore" class="small muted" style="margin:4px 0 0;"></p>
             </div>
             <div class="stack" style="gap:8px;padding-top:6px;border-top:1px solid var(--border);">
               <div class="row" style="flex-wrap:wrap;gap:6px;">
-                <strong class="small">Exploded / Cutaway Inspector</strong>
+                <strong class="small">Isometric Dollhouse &amp; Assembly Inspector</strong>
                 <span class="spacer"></span>
+                <button class="btn teal" id="btn-ed-load-diorama" type="button">Phòng Giả Kim (10 đồ vật)</button>
                 <button class="btn" id="btn-ed-load-assembly" type="button">Mẫu PC 6 phần + 3 luồng</button>
                 <button class="btn" id="btn-ed-reset-assembly" type="button">Reset Assembly</button>
+              </div>
+              <div class="row" style="flex-wrap:wrap;gap:8px;">
+                <label class="small" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">
+                  <input type="checkbox" id="ed-iso-mode"> Isometric Diorama (Ortho 2-Wall)
+                </label>
+                <span class="spacer"></span>
+                <select id="ed-theme-mode" aria-label="Ánh sáng 3 pha Day / Sunset / Night">
+                  <option value="scene">Scene Default</option>
+                  <option value="day">Day Study (#F3F3F7)</option>
+                  <option value="sunset">Sunset Amber (#F59E0B / #3B1D38)</option>
+                  <option value="night">Night Study (#0D0C17)</option>
+                </select>
               </div>
               <div class="row" style="flex-wrap:wrap;gap:8px;">
                 <label class="field" style="flex:1;min-width:140px;">
@@ -197,12 +222,6 @@
                 <label class="small"><input type="checkbox" id="ed-flow-power"> Power</label>
                 <label class="small"><input type="checkbox" id="ed-flow-data"> Data</label>
                 <label class="small"><input type="checkbox" id="ed-flow-cool"> Cooling</label>
-                <span class="spacer"></span>
-                <select id="ed-theme-mode" aria-label="Material Study Lighting">
-                  <option value="scene">Scene Default</option>
-                  <option value="day">Day Study (#F3F3F7)</option>
-                  <option value="night">Night Study (#0D0C17)</option>
-                </select>
               </div>
               <div class="row" id="ed-parts-list" style="flex-wrap:wrap;gap:5px;"></div>
             </div>

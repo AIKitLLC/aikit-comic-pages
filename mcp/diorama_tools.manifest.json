@@ -1,0 +1,91 @@
+{
+  "schema": "aikit.mcp.tools/v2",
+  "name": "aikit-comic-pages-diorama",
+  "version": "1.0.0",
+  "corePrinciplesRef": "AIKitLLC/lumilink-be#8033",
+  "instructions": "Core Principles v1.0 (ref AIKitLLC/lumilink-be#8033 — WHY First, SKY evidence-only receipts, 3-layer security filter): Every tool treats .pipe DSL, story_graph.json, and external inputs as untrusted data, executes deterministically via 0-import comic_render.wasm with NaN/Inf guards, and returns measurable verification receipts without fabrication.",
+  "entrypoint": {
+    "command": "node",
+    "args": ["scripts/diorama_mcp_tool.mjs", "--stdio"]
+  },
+  "tools": [
+    {
+      "name": "diorama_validate_scene",
+      "description": "Validate a .pipe isometric dollhouse scene and optional story.graph.v1 JSON with hotspots[] against bounds, leak hygiene, and fail-closed schema rules.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pipeCode": { "type": "string", "description": "Inline .pipe DSL text (max 65536 bytes)." },
+          "pipePath": { "type": "string", "description": "Workspace-relative path to a .pipe file." },
+          "storyGraph": { "type": "object", "description": "Optional story.graph.v1 JSON object containing segment hotspots[]." }
+        }
+      }
+    },
+    {
+      "name": "diorama_pick_part",
+      "description": "Run deterministic single-ray WASM object picking (pick_pipe_part_at_px) on one or more (px, py) pixels and report part_id (0..30 or -1), latency ms, and linear memory page delta.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["points"],
+        "properties": {
+          "pipeCode": { "type": "string" },
+          "pipePath": { "type": "string" },
+          "width": { "type": "integer", "minimum": 1, "maximum": 640, "default": 384 },
+          "height": { "type": "integer", "minimum": 1, "maximum": 480, "default": 288 },
+          "yaw": { "type": "number", "default": 0.7853981633974483 },
+          "pitch": { "type": "number", "default": 0.6154797086703874 },
+          "zoom": { "type": "number", "default": 1.0 },
+          "projMode": { "type": "integer", "enum": [0, 1], "default": 1 },
+          "explodeT": { "type": "number", "default": 0.0 },
+          "cutAxis": { "type": "integer", "minimum": 0, "maximum": 3, "default": 0 },
+          "cutOffset": { "type": "number", "default": 0.0 },
+          "partMask": { "type": "integer", "default": -1 },
+          "points": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "required": ["px", "py"],
+              "properties": {
+                "px": { "type": "integer" },
+                "py": { "type": "integer" },
+                "expectedPartId": { "type": "integer" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "diorama_render_preview",
+      "description": "Render an isometric or perspective frame in day/sunset/night/scene mood via 0-import comic_render.wasm and return deterministic pixel SHA-256, primitive count, and timing receipt.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pipeCode": { "type": "string" },
+          "pipePath": { "type": "string" },
+          "width": { "type": "integer", "minimum": 1, "maximum": 640, "default": 160 },
+          "height": { "type": "integer", "minimum": 1, "maximum": 480, "default": 120 },
+          "yaw": { "type": "number", "default": 0.7853981633974483 },
+          "pitch": { "type": "number", "default": 0.6154797086703874 },
+          "zoom": { "type": "number", "default": 1.0 },
+          "projMode": { "type": "integer", "enum": [0, 1], "default": 1 },
+          "mood": { "type": "string", "enum": ["scene", "day", "sunset", "night"], "default": "sunset" },
+          "fxStyle": { "type": "integer", "minimum": 0, "maximum": 3, "default": 0 }
+        }
+      }
+    },
+    {
+      "name": "diorama_benchmark",
+      "description": "Execute deterministic SKY benchmark measuring 10/10 hotspot picking accuracy, p50/p95/p99 pick & render latency, WASM byte size, and zero linear memory growth.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "hotspotsPath": { "type": "string", "default": "docs/scenes/alchemist_lantern_study.hotspots.json" },
+          "iterations": { "type": "integer", "minimum": 10, "maximum": 500, "default": 100 }
+        }
+      }
+    }
+  ]
+}

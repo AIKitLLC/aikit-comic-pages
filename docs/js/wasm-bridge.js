@@ -124,10 +124,24 @@ export async function renderPipe3D(canvas, pipeCode, yaw = 0, pitch = 0, zoom = 
   return renderPipe3DAssembly(canvas, pipeCode, { yaw, pitch, zoom, fxStyle });
 }
 
+export const DIORAMA_MOODS = Object.freeze({
+  scene: -1.0,
+  day: 0.0,
+  sunset: 0.5,
+  night: 1.0,
+});
+
+export const ISO_DEFAULT_CAMERA = Object.freeze({
+  yaw: Math.PI / 4,
+  pitch: Math.atan(Math.SQRT1_2),
+  zoom: 1.0,
+});
+
 /**
- * Renders bob-alien `.pipe` DSL with optional Exploded-View (`explodeT`), CSG cutaway plane
- * (`cutAxis`, `cutOffset`), per-part visibility (`partMask`), animated flow pulses (`flowMask`,
- * `virtualT`), and Day/Night material-study sky blend (`themeT`, <0 keeps scene default).
+ * Renders bob-alien `.pipe` DSL with optional Isometric Dollhouse projection (`projMode = 1`),
+ * Exploded-View (`explodeT`), CSG cutaway plane (`cutAxis`, `cutOffset`), per-part visibility
+ * (`partMask`), animated flow pulses (`flowMask`, `virtualT`), and 3-mood Day/Sunset/Night
+ * lighting (`themeT`: 0.0=day, 0.5=sunset, 1.0=night, <0 keeps scene default).
  */
 export async function renderPipe3DAssembly(canvas, pipeCode, opts = {}) {
   const ex = await ensureComicWasm();
@@ -143,6 +157,7 @@ export async function renderPipe3DAssembly(canvas, pipeCode, opts = {}) {
     yaw = 0,
     pitch = 0,
     zoom = 1.0,
+    projMode = 0,
     fxStyle = 0,
     explodeT = 0.0,
     cutAxis = 0,
@@ -158,10 +173,33 @@ export async function renderPipe3DAssembly(canvas, pipeCode, opts = {}) {
     if (dslPtr) {
       new Uint8Array(ex.memory.buffer, dslPtr, dslBytes.length).set(dslBytes);
     }
+    const useDiorama =
+      typeof ex.render_pipe_3d_diorama_rgba === "function" &&
+      (projMode !== 0 || explodeT > 0 || cutAxis > 0 || partMask !== -1 || flowMask !== 0 || themeT >= 0);
     const useAssembly =
+      !useDiorama &&
       typeof ex.render_pipe_3d_assembly_rgba === "function" &&
       (explodeT > 0 || cutAxis > 0 || partMask !== -1 || flowMask !== 0 || themeT >= 0);
-    const primCount = useAssembly
+    const primCount = useDiorama
+      ? ex.render_pipe_3d_diorama_rgba(
+          dslPtr,
+          dslBytes.length,
+          w,
+          h,
+          yaw,
+          pitch,
+          zoom,
+          projMode,
+          explodeT,
+          cutAxis,
+          cutOffset,
+          partMask,
+          flowMask,
+          virtualT,
+          themeT,
+          outPtr
+        )
+      : useAssembly
       ? ex.render_pipe_3d_assembly_rgba(
           dslPtr,
           dslBytes.length,
@@ -186,10 +224,67 @@ export async function renderPipe3DAssembly(canvas, pipeCode, opts = {}) {
     const pixels = new Uint8ClampedArray(ex.memory.buffer, outPtr, rgbaLen);
     const imgData = new ImageData(new Uint8ClampedArray(pixels), w, h);
     canvas.getContext("2d").putImageData(imgData, 0, 0);
-    return { primCount, elapsedMs: Number((performance.now() - t0).toFixed(1)) };
+    return { primCount, elapsedMs: Number((performance.now() - t0).toFixed(2)) };
   } finally {
     if (dslPtr) freeFn(dslPtr, dslBytes.length);
     freeFn(outPtr, rgbaLen);
+  }
+}
+
+/**
+ * Deterministic single-ray WASM object picking at canvas pixel `(px, py)`.
+ * Returns `{ partId, elapsedMs }` where `partId` is `0..30` or `-1` on sky/miss.
+ */
+export async function pickPipePartAtPx(canvas, pipeCode, px, py, opts = {}) {
+  const ex = await ensureComicWasm();
+  if (typeof ex.pick_pipe_part_at_px !== "function") {
+    return { partId: -1, elapsedMs: 0 };
+  }
+  const w = canvas.width;
+  const h = canvas.height;
+  const ix = Math.floor(Number(px));
+  const iy = Math.floor(Number(py));
+  if (!Number.isFinite(ix) || !Number.isFinite(iy) || ix < 0 || ix >= w || iy < 0 || iy >= h) {
+    return { partId: -1, elapsedMs: 0 };
+  }
+  const dslBytes = new TextEncoder().encode(pipeCode || "");
+  const allocFn = ex.alien_wasm_alloc || ex.alloc;
+  const freeFn = ex.alien_wasm_free || ex.dealloc;
+  const dslPtr = dslBytes.length > 0 ? allocFn(dslBytes.length) : 0;
+  const {
+    yaw = 0,
+    pitch = 0,
+    zoom = 1.0,
+    projMode = 0,
+    explodeT = 0.0,
+    cutAxis = 0,
+    cutOffset = 0.0,
+    partMask = -1,
+  } = opts;
+  const t0 = performance.now();
+  try {
+    if (dslPtr) {
+      new Uint8Array(ex.memory.buffer, dslPtr, dslBytes.length).set(dslBytes);
+    }
+    const partId = ex.pick_pipe_part_at_px(
+      dslPtr,
+      dslBytes.length,
+      w,
+      h,
+      ix,
+      iy,
+      yaw,
+      pitch,
+      zoom,
+      projMode,
+      explodeT,
+      cutAxis,
+      cutOffset,
+      partMask
+    );
+    return { partId, elapsedMs: Number((performance.now() - t0).toFixed(3)) };
+  } finally {
+    if (dslPtr) freeFn(dslPtr, dslBytes.length);
   }
 }
 

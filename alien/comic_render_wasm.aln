@@ -5,10 +5,11 @@
 ;;;   3. Deterministic 36-axis quick scorer (0..10000 bps, 0 hard floor on leak)
 
 (import ml.math_pure :as mp)
+(import iso_diorama :as iso)
 
 (def comic-wasm-abi-version () -> i64 2)
 
-;; -------------------- Scalar / Float helpers --------------------
+;; -------------------- Scalar / Float helpers (inlined locally for zero cross-module boxing) --------------------
 (def- fmin ((a f64) (b f64)) -> f64 (if (f64< a b) a b))
 (def- fmax ((a f64) (b f64)) -> f64 (if (f64> a b) a b))
 (def- fabs ((x f64)) -> f64 (if (f64< x 0.0) (f64- 0.0 x) x))
@@ -49,17 +50,17 @@
     ((fx= (byte s i) ch) i)
     (t (find-char s ch (fx+ i 1) n))))
 
+(def- sub-eq-at ((s str) (pat str) (si i64) (pi i64) (np i64)) -> bool
+  (cond
+    ((fx>= pi np) t)
+    ((fx= (byte s (fx+ si pi)) (byte pat pi)) (sub-eq-at s pat si (fx+ pi 1) np))
+    (t nil)))
+
 (def- find-sub-at ((s str) (pat str) (i i64) (lim i64) (np i64)) -> i64
   (cond
     ((fx> i lim) -1)
-    ((equal (sub s i (fx+ i np)) pat) i)
+    ((sub-eq-at s pat i 0 np) i)
     (t (find-sub-at s pat (fx+ i 1) lim np))))
-
-(def- find-sub ((s str) (pat str)) -> i64
-  (let ((ns (len s)) (np (len pat)))
-    (if (or (fx= np 0) (fx< ns np)) -1 (find-sub-at s pat 0 (fx- ns np) np))))
-
-(def- contains-p ((s str) (pat str)) -> bool (fx>= (find-sub s pat) 0))
 
 (def- hex-nibble ((b i64)) -> i64
   (cond
@@ -73,19 +74,6 @@
         (lo (hex-nibble (byte s (fx+ i 1)))))
     (if (or (fx< hi 0) (fx< lo 0)) -1 (fxor (fxshl hi 4) lo))))
 
-(def- parse-hex-color ((s str) (fallback V3)) -> V3
-  (let ((idx (find-char s 35 0 (len s)))) ;; '#'
-    (if (or (fx< idx 0) (fx< (fx- (len s) idx) 7))
-      fallback
-      (let ((r (parse-hex2 s (fx+ idx 1)))
-            (g (parse-hex2 s (fx+ idx 3)))
-            (b (parse-hex2 s (fx+ idx 5))))
-        (if (or (fx< r 0) (fx< g 0) (fx< b 0))
-          fallback
-          (v3 (f64/ (f64 r) 255.0)
-              (f64/ (f64 g) 255.0)
-              (f64/ (f64 b) 255.0)))))))
-
 (def- is-num-byte ((b i64)) -> bool
   (or (and (fx>= b 48) (fx<= b 57)) (fx= b 46) (fx= b 45)))
 
@@ -97,13 +85,27 @@
         (parse-frac s (fx+ i 1) n (f64+ acc (f64* (f64 (fx- b 48)) scale)) (f64* scale 0.1))
         acc))))
 
-(def- parse-int-part ((s str) (i i64) (n i64) (acc f64)) -> (tuple f64 i64)
+(def- find-sub-range ((s str) (pat str) (start i64) (end i64)) -> i64
+  (let ((np (len pat)))
+    (if (or (fx= np 0) (fx< (fx- end start) np))
+      -1
+      (find-sub-at s pat start (fx- end np) np))))
+
+(def- parse-int-end ((s str) (i i64) (n i64)) -> i64
   (if (fx>= i n)
-    (vec acc i)
+    i
     (let ((b (byte s i)))
       (if (and (fx>= b 48) (fx<= b 57))
-        (parse-int-part s (fx+ i 1) n (f64+ (f64* acc 10.0) (f64 (fx- b 48))))
-        (vec acc i)))))
+        (parse-int-end s (fx+ i 1) n)
+        i))))
+
+(def- parse-int-val ((s str) (i i64) (n i64) (acc f64)) -> f64
+  (if (fx>= i n)
+    acc
+    (let ((b (byte s i)))
+      (if (and (fx>= b 48) (fx<= b 57))
+        (parse-int-val s (fx+ i 1) n (f64+ (f64* acc 10.0) (f64 (fx- b 48))))
+        acc))))
 
 (def- parse-f64-at ((s str) (i i64) (n i64) (fallback f64)) -> f64
   (cond
@@ -112,28 +114,45 @@
     (t
      (let* ((neg (fx= (byte s i) 45))
             (i1 (if neg (fx+ i 1) i))
-            (ip (parse-int-part s i1 n 0.0))
-            (ival (at ip 0))
-            (pos (at ip 1))
+            (ival (parse-int-val s i1 n 0.0))
+            (pos (parse-int-end s i1 n))
             (fval (if (and (fx< pos n) (fx= (byte s pos) 46))
                     (parse-frac s (fx+ pos 1) n 0.0 0.1)
                     0.0))
             (mag (f64+ ival fval)))
        (if neg (f64- 0.0 mag) mag)))))
 
-(def- find-key-val-pos ((s str) (key str)) -> i64
-  (let ((idx (find-sub s (cat key "="))))
-    (if (fx< idx 0) -1 (fx+ idx (fx+ (len key) 1)))))
+(def- find-key-val-pos-at ((s str) (key str) (i i64) (lim i64) (klen i64)) -> i64
+  (cond
+    ((fx> i lim) -1)
+    ((and (sub-eq-at s key i 0 klen) (fx= (byte s (fx+ i klen)) 61)) (fx+ (fx+ i klen) 1))
+    (t (find-key-val-pos-at s key (fx+ i 1) lim klen))))
 
-(def- find-key-f64 ((s str) (key str) (fallback f64)) -> f64
-  (let ((pos (find-key-val-pos s key)))
-    (if (fx< pos 0) fallback (parse-f64-at s pos (len s) fallback))))
+(def- find-key-val-pos-range ((s str) (key str) (start i64) (end i64)) -> i64
+  (let ((klen (len key)))
+    (if (fx<= (fx- end start) klen)
+      -1
+      (find-key-val-pos-at s key start (fx- end (fx+ klen 1)) klen))))
 
-(def- find-key-color ((s str) (key str) (fallback V3)) -> V3
-  (let ((pos (find-key-val-pos s key)))
+(def- find-key-f64-range ((s str) (key str) (start i64) (end i64) (fallback f64)) -> f64
+  (let ((pos (find-key-val-pos-range s key start end)))
+    (if (fx< pos 0) fallback (parse-f64-at s pos end fallback))))
+
+(def- find-key-color-range ((s str) (key str) (start i64) (end i64) (fallback V3)) -> V3
+  (let ((pos (find-key-val-pos-range s key start end)))
     (if (fx< pos 0)
       fallback
-      (parse-hex-color (sub s pos (len s)) fallback))))
+      (let ((idx (find-char s 35 pos end)))
+        (if (or (fx< idx 0) (fx< (fx- end idx) 7))
+          fallback
+          (let ((r (parse-hex2 s (fx+ idx 1)))
+                (g (parse-hex2 s (fx+ idx 3)))
+                (b (parse-hex2 s (fx+ idx 5))))
+            (if (or (fx< r 0) (fx< g 0) (fx< b 0))
+              fallback
+              (v3 (f64/ (f64 r) 255.0)
+                  (f64/ (f64 g) 255.0)
+                  (f64/ (f64 b) 255.0)))))))))
 
 (def- find-delim-end ((s str) (i i64) (n i64)) -> i64
   (if (fx>= i n)
@@ -149,146 +168,149 @@
     ((is-num-byte (byte s i)) i)
     (t (skip-to-num s (fx+ i 1) n))))
 
-(def- parse-n-nums-loop ((s str) (i i64) (n i64) (rem i64) (acc (list f64))) -> (list f64)
-  (if (fx<= rem 0)
+(def- parse-nth-num-range ((s str) (i i64) (end i64) (idx i64) (fb f64)) -> f64
+  (let ((j (skip-to-num s i end)))
+    (cond
+      ((fx>= j end) fb)
+      ((fx= idx 0) (parse-f64-at s j end fb))
+      (t (parse-nth-num-range s (fx+ (find-delim-end s j end) 1) end (fx- idx 1) fb)))))
+
+(def- count-nums-range ((s str) (i i64) (end i64) (lim i64) (acc i64)) -> i64
+  (if (fx<= lim 0)
     acc
-    (let ((j (skip-to-num s i n)))
-      (if (fx>= j n)
+    (let ((j (skip-to-num s i end)))
+      (if (fx>= j end)
         acc
-        (let* ((val (parse-f64-at s j n 0.0))
-               (nxt (find-delim-end s j n)))
-          (parse-n-nums-loop s (fx+ nxt 1) n (fx- rem 1) (cons val acc)))))))
-
-(def- rev-f64 ((xs (list f64)) (acc (list f64))) -> (list f64)
-  (if (null xs) acc (rev-f64 (cdr xs) (cons (car xs) acc))))
-
-(def- nth-f64 ((xs (list f64)) (i i64) (fb f64)) -> f64
-  (cond ((null xs) fb) ((fx= i 0) (car xs)) (t (nth-f64 (cdr xs) (fx- i 1) fb))))
-
-(def- parse-after ((s str) (marker str) (k i64)) -> (list f64)
-  (let ((idx (find-sub s marker)))
-    (if (fx< idx 0)
-      nil
-      (let ((start (fx+ idx (len marker))))
-        (rev-f64 (parse-n-nums-loop s start (len s) k nil) nil)))))
+        (count-nums-range s (fx+ (find-delim-end s j end) 1) end (fx- lim 1) (fx+ acc 1))))))
 
 ;; -------------------- Primitive, Flow & Scene Types --------------------
 ;; kind: 0=sphere, 1=box, 2=cyl, 3=torus
-;; Prim: (kind, pos, dims, color, emissive, emission, explodeVec, partId)
-(type Prim (tuple i64 V3 V3 V3 V3 f64 V3 i64))
+;; Prim: (kind, pos, dims, color, emissive, emission, explodeVec, partId, wallId)
+(type Prim (tuple i64 V3 V3 V3 V3 f64 V3 i64 i64))
 ;; Flow: (kind 1=power|2=data|3=cool, p0, p1)
 (type Flow (tuple i64 V3 V3))
 ;; Scene: (prims, skyTop, skyHor, fog, camPos, camLook, fov, flows)
 (type Scene (tuple (list Prim) V3 V3 f64 V3 V3 f64 (list Flow)))
 
-(def- split-lines-loop ((s str) (i i64) (n i64) (acc (list str))) -> (list str)
+(def- parse-prim-range ((s str) (st i64) (en i64) (zero V3) (def-col V3) (need-shade bool) (need-exp bool)) -> (? Prim)
+  (let* ((sp (find-sub-range s "sphere(" st en))
+         (tp (if (fx< sp 0) (find-sub-range s "torus(" st en) -1))
+         (cp (if (and (fx< sp 0) (fx< tp 0)) (find-sub-range s "cyl(" st en) -1))
+         (kn (if (and (fx< sp 0) (fx< tp 0) (fx< cp 0)) (find-sub-range s "cone(" st en) -1))
+         (bp (if (and (fx< sp 0) (fx< tp 0) (fx< cp 0) (fx< kn 0)) (find-sub-range s "box(" st en) -1)))
+    (if (and (fx< sp 0) (fx< tp 0) (fx< cp 0) (fx< kn 0) (fx< bp 0))
+      nil
+      (let* ((mv-pos (find-sub-range s "move(" st en))
+             (px (if (fx< mv-pos 0) 0.0 (parse-nth-num-range s (fx+ mv-pos 5) en 0 0.0)))
+             (py (if (fx< mv-pos 0) 0.0 (parse-nth-num-range s (fx+ mv-pos 5) en 1 0.0)))
+             (pz (if (fx< mv-pos 0) 0.0 (parse-nth-num-range s (fx+ mv-pos 5) en 2 0.0)))
+             (ev (if need-exp
+                   (let ((ep (find-sub-range s "explode(" st en)))
+                     (if (fx< ep 0)
+                       zero
+                       (v3 (parse-nth-num-range s (fx+ ep 8) en 0 0.0)
+                           (parse-nth-num-range s (fx+ ep 8) en 1 0.0)
+                           (parse-nth-num-range s (fx+ ep 8) en 2 0.0))))
+                   zero))
+             (pt-pos (find-sub-range s "part(" st en))
+             (pid (if (fx< pt-pos 0) 0 (iso/safe-f64->i64 (parse-nth-num-range s (fx+ pt-pos 5) en 0 0.0) 0 30)))
+             (wl-pos (find-sub-range s "wall(" st en))
+             (wid (if (fx< wl-pos 0) 0 (iso/safe-f64->i64 (parse-nth-num-range s (fx+ wl-pos 5) en 0 0.0) 0 4)))
+             (z0 (find-key-f64-range s "z0" st en 0.0))
+             (col (if need-shade (find-key-color-range s "color" st en def-col) zero))
+             (emi (if need-shade (find-key-color-range s "emissive" st en zero) zero))
+             (ems (if need-shade (find-key-f64-range s "emission" st en 0.0) 0.0)))
+        (cond
+          ((fx>= sp 0)
+           (let ((r (fmax 0.08 (parse-nth-num-range s (fx+ sp 7) en 0 0.4))))
+             (vec 0 (v3 px py (f64+ pz z0)) (v3 r r r) col emi ems ev pid wid)))
+          ((fx>= tp 0)
+           (let ((rr (fmax 0.2 (parse-nth-num-range s (fx+ tp 6) en 0 1.2)))
+                 (rt (fmax 0.04 (parse-nth-num-range s (fx+ tp 6) en 1 0.1))))
+             (vec 3 (v3 px py (f64+ pz z0)) (v3 rr rt 0.0) col emi ems ev pid wid)))
+          ((or (fx>= cp 0) (fx>= kn 0))
+           (let* ((p0 (if (fx>= cp 0) (fx+ cp 4) (fx+ kn 5)))
+                  (r (fmax 0.05 (parse-nth-num-range s p0 en 0 0.3)))
+                  (hh (f64* (fmax 0.1 (parse-nth-num-range s p0 en 1 1.0)) 0.5)))
+             (vec 2 (v3 px py (f64+ pz (f64+ z0 hh))) (v3 r hh 0.0) col emi ems ev pid wid)))
+          (t
+           (let ((sx (fmax 0.1 (f64* (parse-nth-num-range s (fx+ bp 4) en 0 1.0) 0.5)))
+                 (sy (fmax 0.1 (f64* (parse-nth-num-range s (fx+ bp 4) en 1 1.0) 0.5)))
+                 (sz (fmax 0.1 (f64* (parse-nth-num-range s (fx+ bp 4) en 2 1.0) 0.5))))
+             (vec 1 (v3 px py (f64+ pz (f64+ z0 sz))) (v3 sx sy sz) col emi ems ev pid wid))))))))
+
+(def- parse-scene-range-loop ((s str) (i i64) (n i64) (prims (list Prim)) (top V3) (hor V3) (fg f64)
+                              (cp V3) (cl V3) (fv f64) (flows (list Flow))
+                              (zero V3) (def-col V3) (need-shade bool) (need-exp bool)) -> Scene
   (if (fx>= i n)
-    acc
-    (let ((nl (find-char s 10 i n)))
-      (if (fx< nl 0)
-        (cons (sub s i n) acc)
-        (split-lines-loop s (fx+ nl 1) n (cons (sub s i nl) acc))))))
-
-(def- f64->i64-clamped ((x f64) (lo i64) (hi i64)) -> i64
-  (let* ((cx (fclamp x (f64 lo) (f64 hi)))
-         (v (f64->int cx))
-         (n (if (fixnump v) (fx+ v 0) lo)))
-    (cond ((fx< n lo) lo) ((fx> n hi) hi) (t n))))
-
-(def- parse-prim-from-line ((line str)) -> (? Prim)
-  (let* ((mv (parse-after line "move(" 3))
-         (px (nth-f64 mv 0 0.0))
-         (py (nth-f64 mv 1 0.0))
-         (pz (nth-f64 mv 2 0.0))
-         (ex (parse-after line "explode(" 3))
-         (ev (v3 (nth-f64 ex 0 0.0) (nth-f64 ex 1 0.0) (nth-f64 ex 2 0.0)))
-         (pt (parse-after line "part(" 1))
-         (pid (if (null pt) 0 (f64->i64-clamped (nth-f64 pt 0 0.0) 0 30)))
-         (z0 (find-key-f64 line "z0" 0.0))
-         (col (find-key-color line "color" (v3 0.75 0.62 0.42)))
-         (emi (find-key-color line "emissive" (v3 0.0 0.0 0.0)))
-         (ems (find-key-f64 line "emission" 0.0)))
-    (cond
-      ((contains-p line "sphere(")
-       (let* ((ps (parse-after line "sphere(" 1))
-              (r (fmax 0.08 (nth-f64 ps 0 0.4))))
-         (vec 0 (v3 px py (f64+ pz z0)) (v3 r r r) col emi ems ev pid)))
-      ((contains-p line "torus(")
-       (let* ((ps (parse-after line "torus(" 2))
-              (rr (fmax 0.2 (nth-f64 ps 0 1.2)))
-              (rt (fmax 0.04 (nth-f64 ps 1 0.1))))
-         (vec 3 (v3 px py (f64+ pz z0)) (v3 rr rt 0.0) col emi ems ev pid)))
-      ((or (contains-p line "cyl(") (contains-p line "cone("))
-       (let* ((mk (if (contains-p line "cyl(") "cyl(" "cone("))
-              (ps (parse-after line mk 2))
-              (r (fmax 0.05 (nth-f64 ps 0 0.3)))
-              (h (fmax 0.1 (nth-f64 ps 1 1.0)))
-              (hh (f64* h 0.5)))
-         (vec 2 (v3 px py (f64+ pz (f64+ z0 hh))) (v3 r hh 0.0) col emi ems ev pid)))
-      ((contains-p line "box(")
-       (let* ((ps (parse-after line "box(" 3))
-              (sx (fmax 0.1 (f64* (nth-f64 ps 0 1.0) 0.5)))
-              (sy (fmax 0.1 (f64* (nth-f64 ps 1 1.0) 0.5)))
-              (sz (fmax 0.1 (f64* (nth-f64 ps 2 1.0) 0.5))))
-         (vec 1 (v3 px py (f64+ pz (f64+ z0 sz))) (v3 sx sy sz) col emi ems ev pid)))
-      (t nil))))
-
-(def- parse-flow-from-line ((line str)) -> (? Flow)
-  (if (contains-p line "flow(")
-    (let ((ps (parse-after line "flow(" 7)))
-      (if (fx>= (len ps) 7)
-        (vec (f64->i64-clamped (nth-f64 ps 0 1.0) 1 3)
-             (v3 (nth-f64 ps 1 0.0) (nth-f64 ps 2 0.0) (nth-f64 ps 3 0.0))
-             (v3 (nth-f64 ps 4 0.0) (nth-f64 ps 5 0.0) (nth-f64 ps 6 0.0)))
-        nil))
-    nil))
-
-(def- parse-scene-loop ((lines (list str)) (prims (list Prim)) (top V3) (hor V3) (fg f64) (cp V3) (cl V3) (fv f64) (flows (list Flow))) -> Scene
-  (if (null lines)
     (vec prims top hor fg cp cl fv flows)
-    (let ((ln (car lines)))
+    (let* ((nl (find-char s 10 i n))
+           (en (if (fx< nl 0) n nl))
+           (nxt (if (fx< nl 0) n (fx+ nl 1))))
       (cond
-        ((or (fx= (len ln) 0) (fx= (byte ln 0) 35))
-         (parse-scene-loop (cdr lines) prims top hor fg cp cl fv flows))
-        ((contains-p ln "world(")
-         (let ((nt (find-key-color ln "top" top))
-               (nh (find-key-color ln "horizon" hor)))
-           (parse-scene-loop (cdr lines) prims nt nh fg cp cl fv flows)))
-        ((contains-p ln "fog(")
-         (let* ((ps (parse-after ln "fog(" 1))
-                (nf (fclamp (nth-f64 ps 0 fg) 0.0 0.04)))
-           (parse-scene-loop (cdr lines) prims top hor nf cp cl fv flows)))
-        ((contains-p ln "camera(")
-         (let* ((ps (parse-after ln "camera(" 6))
-                (ncp (if (fx>= (len ps) 3) (v3 (nth-f64 ps 0 0.0) (nth-f64 ps 1 -7.0) (nth-f64 ps 2 2.2)) cp))
-                (ncl (if (fx>= (len ps) 6) (v3 (nth-f64 ps 3 0.0) (nth-f64 ps 4 0.0) (nth-f64 ps 5 1.4)) cl))
-                (nfv (fclamp (find-key-f64 ln "fov" fv) 20.0 90.0)))
-           (parse-scene-loop (cdr lines) prims top hor fg ncp ncl nfv flows)))
-        ((contains-p ln "flow(")
-         (let ((fl (parse-flow-from-line ln)))
-           (if (null fl)
-             (parse-scene-loop (cdr lines) prims top hor fg cp cl fv flows)
-             (parse-scene-loop (cdr lines) prims top hor fg cp cl fv (cons fl flows)))))
+        ((or (fx>= i en) (fx= (byte s i) 35))
+         (parse-scene-range-loop s nxt n prims top hor fg cp cl fv flows zero def-col need-shade need-exp))
+        ((and need-shade (fx>= (find-sub-range s "world(" i en) 0))
+         (let ((nt (find-key-color-range s "top" i en top))
+               (nh (find-key-color-range s "horizon" i en hor)))
+           (parse-scene-range-loop s nxt n prims nt nh fg cp cl fv flows zero def-col need-shade need-exp)))
+        ((and need-shade (fx>= (find-sub-range s "fog(" i en) 0))
+         (let* ((fp (fx+ (find-sub-range s "fog(" i en) 4))
+                (nf (fclamp (parse-nth-num-range s fp en 0 fg) 0.0 0.04)))
+           (parse-scene-range-loop s nxt n prims top hor nf cp cl fv flows zero def-col need-shade need-exp)))
+        ((fx>= (find-sub-range s "camera(" i en) 0)
+         (let* ((cpos (fx+ (find-sub-range s "camera(" i en) 7))
+                (cnt (count-nums-range s cpos en 6 0))
+                (ncp (if (fx>= cnt 3)
+                       (v3 (parse-nth-num-range s cpos en 0 0.0)
+                           (parse-nth-num-range s cpos en 1 -7.0)
+                           (parse-nth-num-range s cpos en 2 2.2))
+                       cp))
+                (ncl (if (fx>= cnt 6)
+                       (v3 (parse-nth-num-range s cpos en 3 0.0)
+                           (parse-nth-num-range s cpos en 4 0.0)
+                           (parse-nth-num-range s cpos en 5 1.4))
+                       cl))
+                (nfv (fclamp (find-key-f64-range s "fov" i en fv) 20.0 90.0)))
+           (parse-scene-range-loop s nxt n prims top hor fg ncp ncl nfv flows zero def-col need-shade need-exp)))
+        ((and need-shade (fx>= (find-sub-range s "flow(" i en) 0))
+         (let* ((fpos (fx+ (find-sub-range s "flow(" i en) 5))
+                (cnt (count-nums-range s fpos en 7 0)))
+           (if (fx>= cnt 7)
+             (let ((fl (vec (iso/safe-f64->i64 (parse-nth-num-range s fpos en 0 1.0) 1 3)
+                            (v3 (parse-nth-num-range s fpos en 1 0.0)
+                                (parse-nth-num-range s fpos en 2 0.0)
+                                (parse-nth-num-range s fpos en 3 0.0))
+                            (v3 (parse-nth-num-range s fpos en 4 0.0)
+                                (parse-nth-num-range s fpos en 5 0.0)
+                                (parse-nth-num-range s fpos en 6 0.0)))))
+               (parse-scene-range-loop s nxt n prims top hor fg cp cl fv (cons fl flows) zero def-col need-shade need-exp))
+             (parse-scene-range-loop s nxt n prims top hor fg cp cl fv flows zero def-col need-shade need-exp))))
         (t
-         (let ((maybe (parse-prim-from-line ln)))
+         (let ((maybe (parse-prim-range s i en zero def-col need-shade need-exp)))
            (if (null maybe)
-             (parse-scene-loop (cdr lines) prims top hor fg cp cl fv flows)
-             (parse-scene-loop (cdr lines) (cons maybe prims) top hor fg cp cl fv flows))))))))
+             (parse-scene-range-loop s nxt n prims top hor fg cp cl fv flows zero def-col need-shade need-exp)
+             (parse-scene-range-loop s nxt n (cons maybe prims) top hor fg cp cl fv flows zero def-col need-shade need-exp))))))))
 
-(def- parse-scene ((dsl str)) -> Scene
-  (let* ((lines (split-lines-loop dsl 0 (len dsl) nil))
-         (sc (parse-scene-loop lines nil
+(def- parse-scene ((dsl str) (need-shade bool) (need-exp bool)) -> Scene
+  (let* ((zero (v3 0.0 0.0 0.0))
+         (def-col (if need-shade (v3 0.75 0.62 0.42) zero))
+         (sc (parse-scene-range-loop dsl 0 (len dsl) nil
                (v3 0.04 0.16 0.24)
                (v3 0.12 0.42 0.50)
                0.003
                (v3 -1.8 -6.5 2.0)
                (v3 0.0 0.0 1.3)
                46.0
-               nil))
+               nil
+               zero
+               def-col
+               need-shade
+               need-exp))
          (ps (at sc 0)))
-    (if (null ps)
+    (if (and need-shade (null ps))
       ;; Default golden orb if DSL has no primitives
-      (vec (list (vec 0 (v3 0.0 0.0 1.2) (v3 0.9 0.9 0.9) (v3 0.95 0.65 0.15) (v3 0.9 0.45 0.05) 1.5 (v3 0.0 0.0 0.0) 0))
+      (vec (list (vec 0 (v3 0.0 0.0 1.2) (v3 0.9 0.9 0.9) (v3 0.95 0.65 0.15) (v3 0.9 0.45 0.05) 1.5 zero 0 0))
            (at sc 1) (at sc 2) (at sc 3) (at sc 4) (at sc 5) (at sc 6) (at sc 7))
       sc)))
 
@@ -327,37 +349,42 @@
                (q0 (v3 (lerp (vx p0) (vx p1) u0) (lerp (vy p0) (vy p1) u0) (lerp (vz p0) (vz p1) u0)))
                (q1 (v3 (lerp (vx p0) (vx p1) u1) (lerp (vy p0) (vy p1) u1) (lerp (vz p0) (vz p1) u1)))
                (q2 (v3 (lerp (vx p0) (vx p1) u2) (lerp (vy p0) (vy p1) u2) (lerp (vz p0) (vz p1) u2)))
-               (s0 (vec 0 q0 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0))
-               (s1 (vec 0 q1 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0))
-               (s2 (vec 0 q2 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0)))
+               (s0 (vec 0 q0 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0 0))
+               (s1 (vec 0 q1 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0 0))
+               (s2 (vec 0 q2 (v3 0.11 0.11 0.11) col col 6.0 (v3 0.0 0.0 0.0) 0 0)))
           (append-flow-pulses (cdr flows) flow-mask vt (cons s0 (cons s1 (cons s2 acc)))))))))
 
 (def- rev-prims ((xs (list Prim)) (acc (list Prim))) -> (list Prim)
   (if (null xs) acc (rev-prims (cdr xs) (cons (car xs) acc))))
 
-(def- apply-assembly-prims ((prims (list Prim)) (e-scale f64) (part-mask i64) (acc (list Prim))) -> (list Prim)
+(def- apply-assembly-prims ((prims (list Prim)) (e-scale f64) (part-mask i64) (cull-walls bool) (fwd V3) (acc (list Prim))) -> (list Prim)
   (if (null prims)
     (rev-prims acc nil)
     (let* ((pr (car prims))
            (pid (at pr 7))
-           (bit (fxshl 1 pid)))
-      (if (fx= (fxand part-mask bit) 0)
-        (apply-assembly-prims (cdr prims) e-scale part-mask acc)
+           (wid (at pr 8))
+           (bit (fxshl 1 pid))
+           (wall-ok (if cull-walls (iso/dollhouse-wall-visible wid fwd) t)))
+      (if (or (fx= (fxand part-mask bit) 0) (not wall-ok))
+        (apply-assembly-prims (cdr prims) e-scale part-mask cull-walls fwd acc)
         (let* ((pos (vadd (at pr 1) (vmul (at pr 6) e-scale)))
-               (np (vec (at pr 0) pos (at pr 2) (at pr 3) (at pr 4) (at pr 5) (at pr 6) pid)))
-          (apply-assembly-prims (cdr prims) e-scale part-mask (cons np acc)))))))
+               (np (vec (at pr 0) pos (at pr 2) (at pr 3) (at pr 4) (at pr 5) (at pr 6) pid wid)))
+          (apply-assembly-prims (cdr prims) e-scale part-mask cull-walls fwd (cons np acc)))))))
 
-;; -------------------- SDF & Raymarcher --------------------
-(def- sd-prim ((p V3) (pr Prim)) -> f64
+;; -------------------- SDF & Raymarcher (Zero-Allocation Hot Loop) --------------------
+(def- sd-prim-xyz ((px f64) (py f64) (pz f64) (pr Prim)) -> f64
   (let* ((kind (at pr 0))
-         (q (vsub p (at pr 1)))
+         (c (at pr 1))
+         (qx (f64- px (vx c)))
+         (qy (f64- py (vy c)))
+         (qz (f64- pz (vz c)))
          (d (at pr 2)))
     (cond
-      ((fx= kind 0) (f64- (vlen q) (vx d)))
+      ((fx= kind 0) (f64- (f64sqrt (f64+ (f64* qx qx) (f64+ (f64* qy qy) (f64* qz qz)))) (vx d)))
       ((fx= kind 1)
-       (let* ((dx (f64- (fabs (vx q)) (vx d)))
-              (dy (f64- (fabs (vy q)) (vy d)))
-              (dz (f64- (fabs (vz q)) (vz d)))
+       (let* ((dx (f64- (fabs qx) (vx d)))
+              (dy (f64- (fabs qy) (vy d)))
+              (dz (f64- (fabs qz) (vz d)))
               (ox (fmax dx 0.0))
               (oy (fmax dy 0.0))
               (oz (fmax dz 0.0))
@@ -365,151 +392,247 @@
               (inside (fmin (fmax dx (fmax dy dz)) 0.0)))
          (f64+ outside inside)))
       ((fx= kind 2)
-       (let* ((dr (f64- (f64sqrt (f64+ (f64* (vx q) (vx q)) (f64* (vy q) (vy q)))) (vx d)))
-              (dz (f64- (fabs (vz q)) (vy d)))
+       (let* ((dr (f64- (f64sqrt (f64+ (f64* qx qx) (f64* qy qy))) (vx d)))
+              (dz (f64- (fabs qz) (vy d)))
               (ox (fmax dr 0.0))
               (oz (fmax dz 0.0)))
          (f64+ (fmin (fmax dr dz) 0.0) (f64sqrt (f64+ (f64* ox ox) (f64* oz oz))))))
       (t
-       (let* ((qr (f64- (f64sqrt (f64+ (f64* (vx q) (vx q)) (f64* (vy q) (vy q)))) (vx d)))
-              (qz (vz q)))
+       (let ((qr (f64- (f64sqrt (f64+ (f64* qx qx) (f64* qy qy))) (vx d))))
          (f64- (f64sqrt (f64+ (f64* qr qr) (f64* qz qz))) (vy d)))))))
 
-(def- cut-plane-dist ((p V3) (cut-axis i64) (cut-offset f64)) -> f64
+(def- cut-plane-dist-xyz ((px f64) (py f64) (pz f64) (cut-axis i64) (cut-offset f64)) -> f64
   (cond
-    ((fx= cut-axis 1) (f64- (vx p) cut-offset))
-    ((fx= cut-axis 2) (f64- (vy p) cut-offset))
-    ((fx= cut-axis 3) (f64- (vz p) cut-offset))
+    ((fx= cut-axis 1) (f64- px cut-offset))
+    ((fx= cut-axis 2) (f64- py cut-offset))
+    ((fx= cut-axis 3) (f64- pz cut-offset))
     (t -999.0)))
 
-(def- map-scene-loop ((p V3) (prims (list Prim)) (cut-axis i64) (cut-offset f64) (best-d f64) (best-pr (? Prim))) -> (tuple f64 (? Prim))
+(def- map-dist-loop ((px f64) (py f64) (pz f64) (prims (list Prim)) (cut-axis i64) (cut-offset f64) (best-d f64)) -> f64
   (if (null prims)
-    (vec best-d best-pr)
+    best-d
     (let* ((pr (car prims))
-           (raw-sd (sd-prim p pr))
-           (sd (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist p cut-axis cut-offset)))))
+           (raw-sd (sd-prim-xyz px py pz pr))
+           (sd (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist-xyz px py pz cut-axis cut-offset)))))
+      (map-dist-loop px py pz (cdr prims) cut-axis cut-offset (if (f64< sd best-d) sd best-d)))))
+
+(def- map-hit-prim ((px f64) (py f64) (pz f64) (prims (list Prim)) (cut-axis i64) (cut-offset f64) (best-d f64) (best-pr (? Prim))) -> (? Prim)
+  (if (null prims)
+    best-pr
+    (let* ((pr (car prims))
+           (raw-sd (sd-prim-xyz px py pz pr))
+           (sd (if (fx= cut-axis 0) raw-sd (fmax raw-sd (cut-plane-dist-xyz px py pz cut-axis cut-offset)))))
       (if (f64< sd best-d)
-        (map-scene-loop p (cdr prims) cut-axis cut-offset sd pr)
-        (map-scene-loop p (cdr prims) cut-axis cut-offset best-d best-pr)))))
+        (map-hit-prim px py pz (cdr prims) cut-axis cut-offset sd pr)
+        (map-hit-prim px py pz (cdr prims) cut-axis cut-offset best-d best-pr)))))
 
-(def- map-dist ((p V3) (prims (list Prim)) (cut-axis i64) (cut-offset f64)) -> f64
-  (at (map-scene-loop p prims cut-axis cut-offset 999.0 nil) 0))
-
-(def- calc-normal ((p V3) (prims (list Prim)) (cut-axis i64) (cut-offset f64)) -> V3
-  (let* ((e 0.008)
-         (dx (f64- (map-dist (vadd p (v3 e 0.0 0.0)) prims cut-axis cut-offset) (map-dist (vsub p (v3 e 0.0 0.0)) prims cut-axis cut-offset)))
-         (dy (f64- (map-dist (vadd p (v3 0.0 e 0.0)) prims cut-axis cut-offset) (map-dist (vsub p (v3 0.0 e 0.0)) prims cut-axis cut-offset)))
-         (dz (f64- (map-dist (vadd p (v3 0.0 0.0 e)) prims cut-axis cut-offset) (map-dist (vsub p (v3 0.0 0.0 e)) prims cut-axis cut-offset))))
-    (vnorm (v3 dx dy dz))))
-
-(def- march-loop ((ro V3) (rd V3) (prims (list Prim)) (cut-axis i64) (cut-offset f64) (t0 f64) (steps i64)) -> (tuple bool f64 (? Prim))
+;; Returns hit distance t >= 0.0 on surface hit, or -1.0 on sky miss (zero heap allocations!).
+(def- march-t-loop ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                    (prims (list Prim)) (cut-axis i64) (cut-offset f64) (t0 f64) (steps i64)) -> f64
   (if (or (fx<= steps 0) (f64> t0 42.0))
-    (vec nil t0 nil)
-    (let* ((pos (vadd ro (vmul rd t0)))
-           (hit (map-scene-loop pos prims cut-axis cut-offset 999.0 nil))
-           (sd (at hit 0)))
+    -1.0
+    (let* ((px (f64+ rox (f64* rdx t0)))
+           (py (f64+ roy (f64* rdy t0)))
+           (pz (f64+ roz (f64* rdz t0)))
+           (sd (map-dist-loop px py pz prims cut-axis cut-offset 999.0)))
       (if (f64< sd 0.012)
-        (vec t t0 (at hit 1))
-        (march-loop ro rd prims cut-axis cut-offset (f64+ t0 (fmax sd 0.02)) (fx- steps 1))))))
+        t0
+        (march-t-loop rox roy roz rdx rdy rdz prims cut-axis cut-offset (f64+ t0 (fmax sd 0.02)) (fx- steps 1))))))
 
-(def- sky-color ((rd V3) (top V3) (hor V3)) -> V3
-  (let ((u (clamp01 (f64+ (f64* (vz rd) 0.85) 0.15))))
-    (v3 (lerp (vx hor) (vx top) u)
-        (lerp (vy hor) (vy top) u)
-        (lerp (vz hor) (vz top) u))))
-
-(def- shade-pixel ((ro V3) (rd V3) (sc Scene) (cut-axis i64) (cut-offset f64)) -> V3
-  (let* ((prims (at sc 0))
-         (top (at sc 1))
-         (hor (at sc 2))
-         (fg (at sc 3))
-         (sky (sky-color rd top hor))
-         (mr (march-loop ro rd prims cut-axis cut-offset 0.1 40)))
-    (if (not (at mr 0))
-      sky
-      (let* ((td (at mr 1))
-             (pr (at mr 2)))
+(def- shade-pixel-push! ((rox f64) (roy f64) (roz f64) (rdx f64) (rdy f64) (rdz f64)
+                         (prims (list Prim)) (top V3) (hor V3) (fg f64) (cut-axis i64) (cut-offset f64)
+                         (use-mood bool) (ldir V3) (ltint V3) (amb f64) (ems-scale f64) (max-steps i64) (sb !strbuf)) -> !strbuf
+  (let* ((su (clamp01 (f64+ (f64* rdz 0.85) 0.15)))
+         (sr (lerp (vx hor) (vx top) su))
+         (sg (lerp (vy hor) (vy top) su))
+         (sb0 (lerp (vz hor) (vz top) su))
+         (td (march-t-loop rox roy roz rdx rdy rdz prims cut-axis cut-offset 0.1 max-steps)))
+    (if (f64< td 0.0)
+      (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb (fclamp-byte sr)) (fclamp-byte sg)) (fclamp-byte sb0)) 255)
+      (let* ((px (f64+ rox (f64* rdx td)))
+             (py (f64+ roy (f64* rdy td)))
+             (pz (f64+ roz (f64* rdz td)))
+             (pr (map-hit-prim px py pz prims cut-axis cut-offset 999.0 nil)))
         (if (null pr)
-          sky
-          (let* ((pos (vadd ro (vmul rd td)))
-                 (nrm (calc-normal pos prims cut-axis cut-offset))
-                 (ldir (vnorm (v3 -0.45 -0.7 0.68)))
-                 (ndotl (fmax 0.0 (vdot nrm ldir)))
-                 (rim (f64* 0.35 (fmax 0.0 (f64- 1.0 (fmax 0.0 (vdot nrm (vmul rd -1.0)))))))
-                 (diff (f64+ 0.24 (f64* 0.82 ndotl)))
+          (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! (strbuf-push-byte! sb (fclamp-byte sr)) (fclamp-byte sg)) (fclamp-byte sb0)) 255)
+          (let* ((e 0.008)
+                 (gx (f64- (map-dist-loop (f64+ px e) py pz prims cut-axis cut-offset 999.0)
+                           (map-dist-loop (f64- px e) py pz prims cut-axis cut-offset 999.0)))
+                 (gy (f64- (map-dist-loop px (f64+ py e) pz prims cut-axis cut-offset 999.0)
+                           (map-dist-loop px (f64- py e) pz prims cut-axis cut-offset 999.0)))
+                 (gz (f64- (map-dist-loop px py (f64+ pz e) prims cut-axis cut-offset 999.0)
+                           (map-dist-loop px py (f64- pz e) prims cut-axis cut-offset 999.0)))
+                 (gl (f64sqrt (f64+ (f64* gx gx) (f64+ (f64* gy gy) (f64* gz gz)))))
+                 (invl (if (f64> gl 0.000001) (f64/ 1.0 gl) 0.0))
+                 (nx (if (f64> gl 0.000001) (f64* gx invl) 0.0))
+                 (ny (if (f64> gl 0.000001) (f64* gy invl) 0.0))
+                 (nz (if (f64> gl 0.000001) (f64* gz invl) 1.0))
+                 (ndotl (fmax 0.0 (f64+ (f64* nx (vx ldir)) (f64+ (f64* ny (vy ldir)) (f64* nz (vz ldir))))))
+                 (ndotv (f64+ (f64* nx (f64* rdx -1.0)) (f64+ (f64* ny (f64* rdy -1.0)) (f64* nz (f64* rdz -1.0)))))
+                 (rim (f64* 0.35 (fmax 0.0 (f64- 1.0 (fmax 0.0 ndotv)))))
+                 (diff (f64+ amb (f64* 0.82 ndotl)))
                  (col (at pr 3))
                  (emi (at pr 4))
-                 (ems (fmin 2.2 (f64* (at pr 5) 0.16)))
-                 (r0 (f64+ (f64+ (f64* (vx col) diff) (f64* (vx emi) ems)) rim))
-                 (g0 (f64+ (f64+ (f64* (vy col) diff) (f64* (vy emi) ems)) (f64* rim 0.92)))
-                 (b0 (f64+ (f64+ (f64* (vz col) diff) (f64* (vz emi) ems)) (f64* rim 0.85)))
+                 (ems (fmin 2.2 (f64* (at pr 5) ems-scale)))
+                 (r0 (if use-mood
+                       (f64+ (f64+ (f64* (f64* (vx col) diff) (vx ltint)) (f64* (vx emi) ems)) (f64* rim (vx ltint)))
+                       (f64+ (f64+ (f64* (vx col) diff) (f64* (vx emi) ems)) rim)))
+                 (g0 (if use-mood
+                       (f64+ (f64+ (f64* (f64* (vy col) diff) (vy ltint)) (f64* (vy emi) ems)) (f64* (f64* rim 0.92) (vy ltint)))
+                       (f64+ (f64+ (f64* (vy col) diff) (f64* (vy emi) ems)) (f64* rim 0.92))))
+                 (b0 (if use-mood
+                       (f64+ (f64+ (f64* (f64* (vz col) diff) (vz ltint)) (f64* (vz emi) ems)) (f64* (f64* rim 0.85) (vz ltint)))
+                       (f64+ (f64+ (f64* (vz col) diff) (f64* (vz emi) ems)) (f64* rim 0.85))))
                  (fog-t (fclamp (f64* td (f64* fg 14.0)) 0.0 0.85)))
-            (v3 (clamp01 (lerp r0 (vx sky) fog-t))
-                (clamp01 (lerp g0 (vy sky) fog-t))
-                (clamp01 (lerp b0 (vz sky) fog-t)))))))))
-
-(def- render-row-pixels ((x i64) (w i64) (y i64) (h i64) (sc Scene) (cut-axis i64) (cut-offset f64) (ro V3) (fwd V3) (rgt V3) (upv V3) (tanf f64) (asp f64) (sb !strbuf)) -> !strbuf
-  (if (fx>= x w)
-    sb
-    (let* ((px (f64* (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0) (f64* asp tanf)))
-           (py (f64* (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)) tanf))
-           (rd (vnorm (vadd fwd (vadd (vmul rgt px) (vmul upv py)))))
-           (c (shade-pixel ro rd sc cut-axis cut-offset)))
-      (render-row-pixels (fx+ x 1) w y h sc cut-axis cut-offset ro fwd rgt upv tanf asp
-        (strbuf-push-byte!
-          (strbuf-push-byte!
             (strbuf-push-byte!
-              (strbuf-push-byte! sb (fclamp-byte (vx c)))
-              (fclamp-byte (vy c)))
-            (fclamp-byte (vz c)))
-          255)))))
+              (strbuf-push-byte!
+                (strbuf-push-byte!
+                  (strbuf-push-byte! sb (fclamp-byte (clamp01 (lerp r0 sr fog-t))))
+                  (fclamp-byte (clamp01 (lerp g0 sg fog-t))))
+                (fclamp-byte (clamp01 (lerp b0 sb0 fog-t))))
+              255)))))))
 
-(def- render-rows ((y i64) (h i64) (w i64) (sc Scene) (cut-axis i64) (cut-offset f64) (ro V3) (fwd V3) (rgt V3) (upv V3) (tanf f64) (asp f64) (sb !strbuf)) -> !strbuf
-  (if (fx>= y h)
-    sb
-    (render-rows (fx+ y 1) h w sc cut-axis cut-offset ro fwd rgt upv tanf asp
-      (render-row-pixels 0 w y h sc cut-axis cut-offset ro fwd rgt upv tanf asp sb))))
-
-(def- lerp-v3 ((a V3) (b V3) (t0 f64)) -> V3
-  (v3 (lerp (vx a) (vx b) t0) (lerp (vy a) (vy b) t0) (lerp (vz a) (vz b) t0)))
-
-(def- render-pipe-assembly-impl ((dsl str) (w i64) (h i64) (yaw f64) (pitch f64) (zoom f64)
-                                 (explode-t f64) (cut-axis i64) (cut-offset f64)
-                                 (part-mask i64) (flow-mask i64) (virtual-t f64) (theme-t f64)) -> (tuple i64 str)
-  (let* ((sc0 (parse-scene dsl))
-         (e-scale (ease-cubic-out explode-t))
-         (vis-prims (apply-assembly-prims (at sc0 0) e-scale part-mask nil))
-         (prims (append-flow-pulses (at sc0 7) flow-mask virtual-t vis-prims))
-         (use-theme (or (f64> theme-t 0.0) (f64= theme-t 0.0)))
-         (tt (clamp01 theme-t))
-         (top (if use-theme (lerp-v3 (v3 0.86 0.91 0.97) (v3 0.03 0.03 0.07) tt) (at sc0 1)))
-         (hor (if use-theme (lerp-v3 (v3 0.95 0.95 0.97) (v3 0.05 0.05 0.09) tt) (at sc0 2)))
-         (sc (vec prims top hor (at sc0 3) (at sc0 4) (at sc0 5) (at sc0 6) (at sc0 7)))
-         (base-pos (at sc 4))
+(def- build-camera-basis ((sc Scene) (yaw f64) (pitch f64) (zoom f64) (proj-mode i64)) -> (tuple V3 V3 V3 V3 f64)
+  (let* ((base-pos (at sc 4))
          (look (at sc 5))
          (fov (at sc 6))
-         (off (vsub base-pos look))
-         (dist (fmax 1.2 (f64/ (vlen off) (fmax 0.35 zoom))))
-         (cy (mp/cos yaw))
-         (sy (mp/sin yaw))
-         (cp (mp/cos (fclamp pitch -0.6 1.15)))
-         (sp (mp/sin (fclamp pitch -0.6 1.15)))
-         (ox (f64* (vx off) (f64/ dist (fmax 0.1 (vlen off)))))
-         (oy (f64* (vy off) (f64/ dist (fmax 0.1 (vlen off)))))
-         (rx (f64- (f64* ox cy) (f64* oy sy)))
-         (ry (f64+ (f64* ox sy) (f64* oy cy)))
-         (ro (vadd look (v3 (f64* rx cp) (f64* ry cp) (f64+ (f64* dist 0.16) (f64* dist sp)))))
-         (fwd (vnorm (vsub look ro)))
-         (rgt (vnorm (vcross fwd (v3 0.0 0.0 1.0))))
-         (upv (vcross rgt fwd))
-         (half (f64* fov 0.00872664625))
-         (tanf (f64/ (mp/sin half) (fmax 0.1 (mp/cos half))))
+         (syaw (iso/safe-f64 yaw 0.0))
+         (spitch (iso/safe-f64 pitch 0.0))
+         (szoom (iso/safe-clamp zoom 0.35 4.0)))
+    (if (fx= proj-mode 1)
+      (let* ((ib (iso/build-iso-basis look (iso/safe-f64 yaw (iso/iso-default-yaw)) (iso/safe-f64 pitch (iso/iso-default-pitch)) 12.0)))
+        (vec (at ib 0) (at ib 1) (at ib 2) (at ib 3) 3.8))
+      (let* ((off (vsub base-pos look))
+             (dist (fmax 1.2 (f64/ (vlen off) (fmax 0.35 szoom))))
+             (cy (mp/cos syaw))
+             (sy (mp/sin syaw))
+             (cp (mp/cos (fclamp spitch -0.6 1.15)))
+             (sp (mp/sin (fclamp spitch -0.6 1.15)))
+             (ox (f64* (vx off) (f64/ dist (fmax 0.1 (vlen off)))))
+             (oy (f64* (vy off) (f64/ dist (fmax 0.1 (vlen off)))))
+             (rx (f64- (f64* ox cy) (f64* oy sy)))
+             (ry (f64+ (f64* ox sy) (f64* oy cy)))
+             (ro (vadd look (v3 (f64* rx cp) (f64* ry cp) (f64+ (f64* dist 0.16) (f64* dist sp)))))
+             (fwd (vnorm (vsub look ro)))
+             (rgt (vnorm (vcross fwd (v3 0.0 0.0 1.0))))
+             (upv (vcross rgt fwd))
+             (half (f64* fov 0.00872664625))
+             (tanf (f64/ (mp/sin half) (fmax 0.1 (mp/cos half)))))
+        (vec ro fwd rgt upv tanf)))))
+
+(def- make-pixel-ray ((x i64) (y i64) (w i64) (h i64) (zoom f64) (proj-mode i64)
+                      (ro V3) (fwd V3) (rgt V3) (upv V3) (scale f64) (asp f64)) -> (tuple V3 V3)
+  (if (fx= proj-mode 1)
+    (iso/make-iso-ray (f64 x) (f64 y) w h zoom ro fwd rgt upv scale)
+    (let* ((px (f64* (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0) (f64* asp scale)))
+           (py (f64* (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)) scale))
+           (rd (vnorm (vadd fwd (vadd (vmul rgt px) (vmul upv py))))))
+      (vec ro rd))))
+
+(def- render-row-pixels ((x i64) (w i64) (y i64) (h i64) (sc Scene) (cut-axis i64) (cut-offset f64)
+                         (zoom f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3) (scale f64) (asp f64)
+                         (use-mood bool) (ldir V3) (ltint V3) (amb f64) (ems-scale f64) (max-steps i64) (sb !strbuf)) -> !strbuf
+  (if (fx>= x w)
+    sb
+    (let* ((prims (at sc 0))
+           (top (at sc 1))
+           (hor (at sc 2))
+           (fg (at sc 3)))
+      (if (fx= proj-mode 1)
+        (let* ((sz (iso/safe-clamp zoom 0.35 4.0))
+               (nx (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0))
+               (ny (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)))
+               (hh (f64/ scale sz))
+               (hw (f64* hh asp))
+               (ox (f64+ (vx ro) (f64+ (f64* (vx rgt) (f64* nx hw)) (f64* (vx upv) (f64* ny hh)))))
+               (oy (f64+ (vy ro) (f64+ (f64* (vy rgt) (f64* nx hw)) (f64* (vy upv) (f64* ny hh)))))
+               (oz (f64+ (vz ro) (f64+ (f64* (vz rgt) (f64* nx hw)) (f64* (vz upv) (f64* ny hh))))))
+          (render-row-pixels (fx+ x 1) w y h sc cut-axis cut-offset zoom proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale max-steps
+            (shade-pixel-push! ox oy oz (vx fwd) (vy fwd) (vz fwd) prims top hor fg cut-axis cut-offset use-mood ldir ltint amb ems-scale max-steps sb)))
+        (let* ((px (f64* (f64- (f64* (f64/ (f64+ (f64 x) 0.5) (f64 w)) 2.0) 1.0) (f64* asp scale)))
+               (py (f64* (f64- 1.0 (f64* (f64/ (f64+ (f64 y) 0.5) (f64 h)) 2.0)) scale))
+               (dx (f64+ (vx fwd) (f64+ (f64* (vx rgt) px) (f64* (vx upv) py))))
+               (dy (f64+ (vy fwd) (f64+ (f64* (vy rgt) px) (f64* (vy upv) py))))
+               (dz (f64+ (vz fwd) (f64+ (f64* (vz rgt) px) (f64* (vz upv) py))))
+               (dl (f64sqrt (f64+ (f64* dx dx) (f64+ (f64* dy dy) (f64* dz dz)))))
+               (invd (if (f64> dl 0.000001) (f64/ 1.0 dl) 0.0))
+               (rdx (if (f64> dl 0.000001) (f64* dx invd) 0.0))
+               (rdy (if (f64> dl 0.000001) (f64* dy invd) 0.0))
+               (rdz (if (f64> dl 0.000001) (f64* dz invd) 1.0)))
+          (render-row-pixels (fx+ x 1) w y h sc cut-axis cut-offset zoom proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale max-steps
+            (shade-pixel-push! (vx ro) (vy ro) (vz ro) rdx rdy rdz prims top hor fg cut-axis cut-offset use-mood ldir ltint amb ems-scale max-steps sb)))))))
+
+(def- render-rows ((y i64) (h i64) (w i64) (sc Scene) (cut-axis i64) (cut-offset f64)
+                   (zoom f64) (proj-mode i64) (ro V3) (fwd V3) (rgt V3) (upv V3) (scale f64) (asp f64)
+                   (use-mood bool) (ldir V3) (ltint V3) (amb f64) (ems-scale f64) (max-steps i64) (sb !strbuf)) -> !strbuf
+  (if (fx>= y h)
+    sb
+    (render-rows (fx+ y 1) h w sc cut-axis cut-offset zoom proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale max-steps
+      (render-row-pixels 0 w y h sc cut-axis cut-offset zoom proj-mode ro fwd rgt upv scale asp use-mood ldir ltint amb ems-scale max-steps sb))))
+
+(def- render-pipe-diorama-impl ((dsl str) (w i64) (h i64) (yaw f64) (pitch f64) (zoom f64) (proj-mode i64)
+                                (explode-t f64) (cut-axis i64) (cut-offset f64)
+                                (part-mask i64) (flow-mask i64) (virtual-t f64) (theme-t f64)) -> (tuple i64 str)
+  (let* ((e-scale (ease-cubic-out explode-t))
+         (sc0 (parse-scene dsl t (f64> e-scale 0.0)))
+         (cam (build-camera-basis sc0 yaw pitch zoom proj-mode))
+         (ro (at cam 0))
+         (fwd (at cam 1))
+         (rgt (at cam 2))
+         (upv (at cam 3))
+         (scale (at cam 4))
+         (cull-walls (fx= proj-mode 1))
+         (vis-prims (apply-assembly-prims (at sc0 0) e-scale part-mask cull-walls fwd nil))
+         (prims (append-flow-pulses (at sc0 7) flow-mask virtual-t vis-prims))
+         (use-theme (and (iso/is-finite-f64 theme-t) (iso/f64ge theme-t 0.0)))
+         (pal (if use-theme (iso/mood-palette theme-t) (vec (at sc0 1) (at sc0 2) (vnorm (v3 -0.45 -0.7 0.68)) (v3 1.0 1.0 1.0))))
+         (top (at pal 0))
+         (hor (at pal 1))
+         (ldir (at pal 2))
+         (ltint (at pal 3))
+         (amb (if use-theme (iso/mood-ambient theme-t) 0.24))
+         (ems-scale (if use-theme (iso/mood-emissive-boost theme-t) 0.16))
+         (sc (vec prims top hor (at sc0 3) (at sc0 4) (at sc0 5) (at sc0 6) (at sc0 7)))
          (asp (f64/ (f64 w) (f64 h)))
-         (rgba (strbuf-to-str (render-rows 0 h w sc cut-axis cut-offset ro fwd rgt upv tanf asp (strbuf-new (fx* (fx* w h) 4))))))
+         (scut-off (iso/safe-f64 cut-offset 0.0))
+         (max-steps (if (fx= proj-mode 1) 48 40))
+         (rgba (strbuf-to-str
+                 (render-rows 0 h w sc cut-axis scut-off zoom proj-mode ro fwd rgt upv scale asp use-theme ldir ltint amb ems-scale max-steps
+                   (strbuf-new (fx* (fx* w h) 4))))))
     (vec (len prims) rgba)))
 
 (def- render-pipe-impl ((dsl str) (w i64) (h i64) (yaw f64) (pitch f64) (zoom f64)) -> (tuple i64 str)
-  (render-pipe-assembly-impl dsl w h yaw pitch zoom 0.0 0 0.0 -1 0 0.0 -1.0))
+  (render-pipe-diorama-impl dsl w h yaw pitch zoom 0 0.0 0 0.0 -1 0 0.0 -1.0))
+
+(def- pick-pipe-part-impl ((dsl str) (w i64) (h i64) (px i64) (py i64)
+                           (yaw f64) (pitch f64) (zoom f64) (proj-mode i64)
+                           (explode-t f64) (cut-axis i64) (cut-offset f64) (part-mask i64)) -> i64
+  (if (not (iso/validate-pixel-coord px py w h))
+    -1
+    (let* ((e-scale (ease-cubic-out explode-t))
+           (sc0 (parse-scene dsl nil (f64> e-scale 0.0)))
+           (cam (build-camera-basis sc0 yaw pitch zoom proj-mode))
+           (ro (at cam 0))
+           (fwd (at cam 1))
+           (rgt (at cam 2))
+           (upv (at cam 3))
+           (scale (at cam 4))
+           (cull-walls (fx= proj-mode 1))
+           (prims (apply-assembly-prims (at sc0 0) e-scale part-mask cull-walls fwd nil))
+           (asp (f64/ (f64 w) (f64 h)))
+           (ray (make-pixel-ray px py w h zoom proj-mode ro fwd rgt upv scale asp))
+           (r0 (at ray 0))
+           (rd (at ray 1))
+           (scut-off (iso/safe-f64 cut-offset 0.0))
+           (max-steps (if (fx= proj-mode 1) 48 40))
+           (td (march-t-loop (vx r0) (vy r0) (vz r0) (vx rd) (vy rd) (vz rd) prims cut-axis scut-off 0.1 max-steps)))
+      (if (f64< td 0.0)
+        -1
+        (let ((pr (map-hit-prim (f64+ (vx r0) (f64* (vx rd) td))
+                                (f64+ (vy r0) (f64* (vy rd) td))
+                                (f64+ (vz r0) (f64* (vz rd) td))
+                                prims cut-axis scut-off 999.0 nil)))
+          (if (null pr) -1 (at pr 7)))))))
 
 ;; -------------------- Comic FX Post-Processor --------------------
 (def- luma-at ((buf str) (w i64) (x i64) (y i64)) -> i64
@@ -620,11 +743,39 @@
      (let* ((dsl (if (or (fx<= dsl-len 0) (fx> dsl-len 65536) (ffi-ptr-null? dsl-ptr))
                    ""
                    (ffi-read-str dsl-ptr dsl-len)))
-            (res (render-pipe-assembly-impl dsl w h yaw pitch zoom explode-t cut-axis cut-offset part-mask flow-mask virtual-t theme-t))
+            (res (render-pipe-diorama-impl dsl w h yaw pitch zoom 0 explode-t cut-axis cut-offset part-mask flow-mask virtual-t theme-t))
             (rgba (at res 1))
             (n (len rgba)))
        (ffi-write-bytes out-ptr n rgba)
        (at res 0)))))
+
+(def render-pipe-3d-diorama-rgba ((dsl-ptr int) (dsl-len i64) (w i64) (h i64)
+                                  (yaw f64) (pitch f64) (zoom f64) (proj-mode i64)
+                                  (explode-t f64) (cut-axis i64) (cut-offset f64)
+                                  (part-mask i64) (flow-mask i64) (virtual-t f64) (theme-t f64)
+                                  (out-ptr int)) -> i64 !ffi
+  (cond
+    ((or (fx<= w 0) (fx<= h 0) (fx> w 640) (fx> h 480) (ffi-ptr-null? out-ptr)) -1)
+    (t
+     (let* ((dsl (if (or (fx<= dsl-len 0) (fx> dsl-len 65536) (ffi-ptr-null? dsl-ptr))
+                   ""
+                   (ffi-read-str dsl-ptr dsl-len)))
+            (res (render-pipe-diorama-impl dsl w h yaw pitch zoom proj-mode explode-t cut-axis cut-offset part-mask flow-mask virtual-t theme-t))
+            (rgba (at res 1))
+            (n (len rgba)))
+       (ffi-write-bytes out-ptr n rgba)
+       (at res 0)))))
+
+(def pick-pipe-part-at-px ((dsl-ptr int) (dsl-len i64) (w i64) (h i64)
+                           (px i64) (py i64) (yaw f64) (pitch f64) (zoom f64)
+                           (proj-mode i64) (explode-t f64) (cut-axis i64) (cut-offset f64)
+                           (part-mask i64)) -> i64 !ffi
+  (if (not (iso/validate-pixel-coord px py w h))
+    -1
+    (let ((dsl (if (or (fx<= dsl-len 0) (fx> dsl-len 65536) (ffi-ptr-null? dsl-ptr))
+                 ""
+                 (ffi-read-str dsl-ptr dsl-len))))
+      (pick-pipe-part-impl dsl w h px py yaw pitch zoom proj-mode explode-t cut-axis cut-offset part-mask))))
 
 (export-c "comic_wasm_abi_version" comic-wasm-abi-version () -> i32 :on-error -1)
 (export-c "render_pipe_3d_rgba" render-pipe-3d-rgba
@@ -636,6 +787,17 @@
            (explode-t f64) (cut-axis i32) (cut-offset f64)
            (part-mask i32) (flow-mask i32) (virtual-t f64) (theme-t f64)
            (out-ptr c-ptr)) -> i32 :on-error -1)
+(export-c "render_pipe_3d_diorama_rgba" render-pipe-3d-diorama-rgba
+          ((dsl-ptr c-ptr) (dsl-len i32) (w i32) (h i32)
+           (yaw f64) (pitch f64) (zoom f64) (proj-mode i32)
+           (explode-t f64) (cut-axis i32) (cut-offset f64)
+           (part-mask i32) (flow-mask i32) (virtual-t f64) (theme-t f64)
+           (out-ptr c-ptr)) -> i32 :on-error -1)
+(export-c "pick_pipe_part_at_px" pick-pipe-part-at-px
+          ((dsl-ptr c-ptr) (dsl-len i32) (w i32) (h i32)
+           (px i32) (py i32) (yaw f64) (pitch f64) (zoom f64)
+           (proj-mode i32) (explode-t f64) (cut-axis i32) (cut-offset f64)
+           (part-mask i32)) -> i32 :on-error -1)
 (export-c "apply_comic_fx_rgba" apply-comic-fx-rgba
           ((buf-ptr c-ptr) (w i32) (h i32) (style i32)) -> i32 :on-error -1)
 (export-c "score_36_quick_bps" score-36-quick-bps

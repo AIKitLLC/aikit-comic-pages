@@ -2,7 +2,7 @@
 // A bundle comes from anyone, so everything is checked and bounded here before the reader uses it.
 
 export const STORY_ENTRY = "story_graph.json";
-const MAX = { bytes: 1_000_000, segments: 200, choices: 600, variables: 16, endings: 64, slots: 4, ranges: 24, value: 1_000_000, undo: 300 };
+const MAX = { bytes: 1_000_000, segments: 200, choices: 600, variables: 16, endings: 64, slots: 4, ranges: 24, hotspots: 31, value: 1_000_000, undo: 300 };
 const HOLDS = {
   "==": (a, b) => a === b, "!=": (a, b) => a !== b, "<": (a, b) => a < b, "<=": (a, b) => a <= b, ">": (a, b) => a > b, ">=": (a, b) => a >= b,
 };
@@ -48,12 +48,28 @@ function readVariable(v) {
   return { id: key(v.id, "variable"), label: words(v.label), min, max, initial: whole(v.initial, min, max, "variable initial") };
 }
 
+function readHotspot(h) {
+  const partId = whole(h.partId, 0, 30, "hotspots.partId");
+  check(isObj(h.label), "hotspots.label must be an object");
+  const label = words(h.label, 120);
+  check(label.vi.length > 0 || label.en.length > 0, "hotspots.label must not be empty");
+  const choiceId = h.choiceId === undefined ? null : key(h.choiceId, "hotspots.choiceId");
+  let lore = null;
+  if (h.lore !== undefined) {
+    check(isObj(h.lore), "hotspots.lore must be an object");
+    lore = words(h.lore, 400);
+  }
+  return { partId, label, choiceId, lore };
+}
+
 function readSegment(s) {
   const panels = list(s.panels, MAX.ranges, "panels").map((r) => {
     const from = whole(r.from, 1, 10_000, "panels.from");
     return { episodeId: key(r.episodeId, "panels.episodeId"), from, to: whole(r.to, from, 10_000, "panels.to") };
   });
-  return { id: key(s.id, "segment"), title: words(s.title), panels };
+  const hotspots = list(s.hotspots, MAX.hotspots, "hotspots").map(readHotspot);
+  byId(hotspots, "hotspots", "partId");
+  return { id: key(s.id, "segment"), title: words(s.title), panels, hotspots };
 }
 
 /** Checks a parsed `story_graph.json` and returns it in the form the reader uses. Throws when it cannot be read safely. */
@@ -68,7 +84,16 @@ export function readGraph(raw) {
       condition: slots(c.condition, HOLDS, variables, "condition"), effects: slots(c.effects, CHANGES, variables, "effects"),
     };
   });
-  byId(choices, "choices");
+  const choiceMap = byId(choices, "choices");
+  for (const seg of segments.values()) {
+    for (const hs of seg.hotspots) {
+      if (hs.choiceId !== null) {
+        const target = choiceMap.get(hs.choiceId);
+        check(target !== undefined, "hotspots.choiceId points at a missing choice");
+        check(target.from === seg.id, "hotspots.choiceId does not belong to this segment");
+      }
+    }
+  }
   const endings = list(raw.endings, MAX.endings, "endings").map((e) => {
     check(segments.has(e.segmentId), "an ending points at a missing segment");
     return { id: key(e.id, "ending"), segmentId: e.segmentId, title: words(e.title) };
@@ -110,6 +135,26 @@ export function options(graph, { at }) {
     .map((choice) => ({ choice, open: holds(choice, at.vars), unmet: choice.condition.filter((s) => !HOLDS[s.op](at.vars[s.var], s.value)) }))
     .filter((c) => c.open || !c.choice.hide);
   return { ending: null, next, choices };
+}
+
+/** Resolves optional 3D diorama hotspots for the current segment against live variable state. */
+export function hotspotsOf(graph, progress) {
+  const segment = graph.segments.get(progress.at.segmentId);
+  if (!segment || !segment.hotspots.length) return [];
+  const { choices } = options(graph, progress);
+  const choiceById = new Map(choices.map((entry) => [entry.choice.id, entry]));
+  return segment.hotspots.map((hs) => {
+    const entry = hs.choiceId ? choiceById.get(hs.choiceId) || null : null;
+    return {
+      partId: hs.partId,
+      label: hs.label,
+      lore: hs.lore,
+      choiceId: hs.choiceId,
+      choice: entry ? entry.choice : null,
+      open: entry ? entry.open : false,
+      unmet: entry ? entry.unmet : [],
+    };
+  });
 }
 
 export function choose(graph, progress, choiceId) {

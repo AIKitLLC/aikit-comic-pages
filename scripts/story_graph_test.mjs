@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { RulbBufferReader } from "../docs/js/rulb-codec.js";
-import { choose, loadGraph, loadProgress, newProgress, options, readGraph, saveProgress, scenesOf, undo } from "../docs/js/story-graph.js";
+import { choose, hotspotsOf, loadGraph, loadProgress, newProgress, options, readGraph, saveProgress, scenesOf, undo } from "../docs/js/story-graph.js";
 
 const reader = await RulbBufferReader.open(new Uint8Array(fs.readFileSync(new URL("../docs/stories/lantern-bridge.rulb", import.meta.url))));
 const raw = await reader.readJSON("story_graph.json");
@@ -61,4 +61,69 @@ for (const [why, change] of Object.entries(refused)) assert.throws(() => readGra
 
 // Bundles without the entry stay as they were.
 assert.equal(await loadGraph({ entries: new Map() }), null);
-console.log("STORY_GRAPH_TEST_PASS", graph.segments.size, "segments", graph.choices.length, "choices", graph.endings.size, "endings");
+
+// Backward compatibility: existing bundle segments without `hotspots` default to empty array.
+assert.deepEqual(hotspotsOf(graph, start), []);
+
+// Optional `hotspots[]` on segments: valid hotspots resolve open/locked choice state & lore.
+const withHotspots = readGraph({
+  ...raw,
+  segments: raw.segments.map((s) =>
+    s.id === "gate"
+      ? {
+          ...s,
+          hotspots: [
+            { partId: 1, label: { vi: "Đèn lồng", en: "Lantern" }, choiceId: "c-help", lore: { vi: "Ánh sáng ấm áp", en: "Warm light" } },
+            { partId: 7, label: { vi: "Cổng làng", en: "Village gate" }, choiceId: "c-rush" },
+            { partId: 9, label: { vi: "Thảm đá", en: "Stone path" }, lore: { vi: "Lối mòn cũ", en: "Old footpath" } },
+          ],
+        }
+      : s.id === "dark"
+      ? {
+          ...s,
+          hotspots: [
+            { partId: 0, label: { vi: "Bàn tay cụ già", en: "Elder's hand" }, choiceId: "c-follow" },
+          ],
+        }
+      : s
+  ),
+});
+const gateHotspots = hotspotsOf(withHotspots, newProgress(withHotspots));
+assert.equal(gateHotspots.length, 3);
+assert.equal(gateHotspots[0].partId, 1);
+assert.equal(gateHotspots[0].open, true);
+assert.equal(gateHotspots[0].choice.id, "c-help");
+assert.equal(gateHotspots[2].choiceId, null);
+assert.equal(gateHotspots[2].open, false);
+
+// Locked choice attached to hotspot reports open=false and unmet conditions.
+const darkHotspots = hotspotsOf(withHotspots, dark);
+assert.equal(darkHotspots.length, 1);
+assert.equal(darkHotspots[0].open, false);
+assert.deepEqual(darkHotspots[0].unmet, [{ var: "trust", op: ">=", value: 2 }]);
+
+// Invalid hotspots[] are rejected fail-closed.
+const badHotspots = {
+  "partId < 0": [{ partId: -1, label: { vi: "A", en: "A" } }],
+  "partId > 30": [{ partId: 31, label: { vi: "A", en: "A" } }],
+  "partId float": [{ partId: 1.5, label: { vi: "A", en: "A" } }],
+  "duplicate partId": [
+    { partId: 2, label: { vi: "A", en: "A" } },
+    { partId: 2, label: { vi: "B", en: "B" } },
+  ],
+  "empty label": [{ partId: 0, label: { vi: "", en: "" } }],
+  "non-object label": [{ partId: 0, label: "Lantern" }],
+  "missing choiceId": [{ partId: 0, label: { vi: "A", en: "A" }, choiceId: "no-such-choice" }],
+  "choiceId from other segment": [{ partId: 0, label: { vi: "A", en: "A" }, choiceId: "c-follow" }],
+  "invalid lore": [{ partId: 0, label: { vi: "A", en: "A" }, lore: "not-an-object" }],
+  "too many hotspots": Array.from({ length: 32 }, (_, i) => ({ partId: i % 31, label: { vi: "X", en: "X" } })),
+};
+for (const [why, hs] of Object.entries(badHotspots)) {
+  assert.throws(
+    () => readGraph({ ...raw, segments: raw.segments.map((s) => (s.id === "gate" ? { ...s, hotspots: hs } : s)) }),
+    /story_graph\.json:/,
+    why
+  );
+}
+
+console.log("STORY_GRAPH_TEST_PASS", graph.segments.size, "segments", graph.choices.length, "choices", graph.endings.size, "endings", "+ hotspots validated");
